@@ -108,7 +108,8 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 	if rs.rtt > 0 && (b.roundMinRTT == 0 || rs.rtt < b.roundMinRTT) {
 		b.roundMinRTT = rs.rtt
 	}
-	if rs.priorDelivered >= b.nextRoundAt {
+	roundStart := rs.priorDelivered >= b.nextRoundAt
+	if roundStart {
 		b.round++
 		b.nextRoundAt = delivered
 		b.checkFullPipe(rs)
@@ -119,7 +120,8 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 		b.bw.update(b.round, rs.rate)
 		b.pathSampled = b.pathSampled || !rs.appLimited
 	}
-	if rs.rtt > 0 && (b.minRTT == 0 || rs.rtt <= b.minRTT || now.Sub(b.minAt) > minRTTWindow) {
+	expired := b.minRTT > 0 && !b.minAt.IsZero() && now.Sub(b.minAt) > minRTTWindow
+	if rs.rtt > 0 && (b.minRTT == 0 || rs.rtt <= b.minRTT || expired) {
 		b.minRTT, b.minAt = rs.rtt, now
 	}
 	switch b.mode {
@@ -134,27 +136,29 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 	case bbrProbeBW:
 		b.advanceCycle(now, inflight)
 	case bbrProbeRTT:
-		if b.probeRTTUntil.IsZero() && inflight <= minCwndPackets*b.mss {
+		if b.probeRTTUntil.IsZero() && inflight <= b.probeRTTCwnd() {
 			b.probeRTTUntil = now.Add(probeRTTTime)
 			b.probeRTTRound = false
 			b.nextRoundAt = delivered
 		} else if !b.probeRTTUntil.IsZero() {
-			if rs.priorDelivered >= b.nextRoundAt {
+			if roundStart {
 				b.probeRTTRound = true
 			}
-			if b.probeRTTRound && now.After(b.probeRTTUntil) {
+			if b.probeRTTRound && !now.Before(b.probeRTTUntil) {
 				b.minAt = now
 				if b.filled {
 					b.enterProbeBW(now)
 				} else {
 					b.enterStartup()
 				}
+				return
 			}
 		}
 	}
-	if b.mode != bbrProbeRTT && b.minRTT > 0 && now.Sub(b.minAt) > minRTTWindow {
+	if b.mode != bbrProbeRTT && expired {
 		b.mode, b.pacingGain, b.cwndGain = bbrProbeRTT, 1, 1
 		b.probeRTTUntil = time.Time{}
+		b.probeRTTRound = false
 	}
 }
 
@@ -324,12 +328,18 @@ func (b *bbr) bdpGain(g float64) int {
 	return int(g * bw * b.minRTT.Seconds())
 }
 
+// probeRTTCwnd is the ProbeRTT target window: half the path's BDP (BBRv2),
+// floored at minCwndPackets.
+func (b *bbr) probeRTTCwnd() int {
+	return max(minCwndPackets*b.mss, b.bdpGain(0.5))
+}
+
 // cwnd is how many bytes may be in flight.
 func (b *bbr) cwnd() int {
 	if b.mode == bbrProbeRTT {
 		// Half the path's worth, as BBRv2 does: enough to drain the queue so the
 		// minimum shows, without the near-stop of a window of four packets.
-		return max(minCwndPackets*b.mss, b.bdpGain(0.5))
+		return b.probeRTTCwnd()
 	}
 	w := int(float64(b.bdpGain(b.cwndGain))*b.lossFactor()) + 3*b.mss
 	if b.bw.get() == 0 || (!b.pathSampled && w < b.initCwnd) {

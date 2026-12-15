@@ -122,6 +122,132 @@ func TestProbeRTTKeepsHalfThePath(t *testing.T) {
 	}
 }
 
+// ProbeRTT must be entered once minRTT expires (even when the triggering ACK
+// carries an RTT sample), arm its timer once inflight drains to the half-BDP
+// ProbeRTT target, and exit after both probeRTTTime and one packet-timed round
+// without immediately re-entering after a long idle pause.
+func TestProbeRTTEntryDrainAndExit(t *testing.T) {
+	const (
+		mss    = 1200
+		bw     = 10e6 // 10 MB/s -> BDP = 1 MB at 100ms, ProbeRTT target = 500 KB
+		rtt    = 100 * time.Millisecond
+		target = 500_000
+	)
+	newSteady := func(t0 time.Time, filled bool) *bbr {
+		b := newBBR(mss)
+		b.filled = filled
+		if filled {
+			b.enterProbeBW(t0)
+		}
+		b.bw.update(1, bw)
+		b.pathSampled = true
+		b.minRTT, b.minAt = rtt, t0
+		b.nextRoundAt = 10_000
+		return b
+	}
+
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// 1. Entry with RTT sample, drain to half-BDP target, round completes before
+	//    200ms timer, exits cleanly back to ProbeBW on timer expiry.
+	b := newSteady(t0, true)
+	t1 := t0.Add(minRTTWindow + time.Second)
+	b.onAck(t1, 20_000, rateSample{rate: bw, priorDelivered: 10_000, rtt: rtt + 20*time.Millisecond}, target+100_000)
+	if b.mode != bbrProbeRTT {
+		t.Fatalf("after minRTT expiry with RTT sample: mode=%v, want bbrProbeRTT", b.mode)
+	}
+	if !b.probeRTTUntil.IsZero() {
+		t.Fatalf("armed ProbeRTT timer while inflight exceeded target")
+	}
+	// Still above target -> must not arm timer.
+	b.onAck(t1.Add(10*time.Millisecond), 21_200, rateSample{priorDelivered: 20_000, rtt: rtt}, target+1)
+	if !b.probeRTTUntil.IsZero() {
+		t.Fatalf("armed ProbeRTT timer while inflight=%d > target=%d", target+1, target)
+	}
+	// Drain to exactly half-BDP target -> arms 200ms timer, does NOT self-complete.
+	tDrain := t1.Add(50 * time.Millisecond)
+	const dDrain = uint64(30_000)
+	b.onAck(tDrain, dDrain, rateSample{priorDelivered: dDrain, rtt: rtt}, target)
+	if b.probeRTTUntil.IsZero() || b.probeRTTRound {
+		t.Fatalf("on drain to target: until=%v round=%v, want armed & false", b.probeRTTUntil, b.probeRTTRound)
+	}
+	if b.mode != bbrProbeRTT {
+		t.Fatalf("exited ProbeRTT on the same ACK that armed it")
+	}
+	// Round completes at +100ms (< 200ms): must latch probeRTTRound and stay in ProbeRTT.
+	b.onAck(tDrain.Add(100*time.Millisecond), dDrain+mss, rateSample{priorDelivered: dDrain, rtt: rtt}, target)
+	if !b.probeRTTRound || b.mode != bbrProbeRTT {
+		t.Fatalf("after round before 200ms: round=%v mode=%v", b.probeRTTRound, b.mode)
+	}
+	// Timer expires at +200ms: must exit cleanly to ProbeBW.
+	b.onAck(tDrain.Add(probeRTTTime), dDrain+2*mss, rateSample{priorDelivered: dDrain + mss, rtt: rtt}, target)
+	if b.mode != bbrProbeBW {
+		t.Fatalf("after 200ms + round: mode=%v, want bbrProbeBW", b.mode)
+	}
+
+	// 2. Entry with rs.rtt == 0, timer expires before round completes, exits on round completion,
+	//    then enters and exits a second ProbeRTT cycle cleanly.
+	b2 := newSteady(t0, true)
+	b2.onAck(t1, 20_000, rateSample{priorDelivered: 10_000}, target)
+	if b2.mode != bbrProbeRTT {
+		t.Fatalf("entry without RTT sample: mode=%v, want bbrProbeRTT", b2.mode)
+	}
+	b2.onAck(t1.Add(10*time.Millisecond), 30_000, rateSample{priorDelivered: 20_000, rtt: rtt}, target)
+	// +210ms but priorDelivered < 30_000 -> round not done yet, stay in ProbeRTT.
+	b2.onAck(t1.Add(220*time.Millisecond), 31_200, rateSample{priorDelivered: 25_000, rtt: rtt}, target)
+	if b2.mode != bbrProbeRTT {
+		t.Fatalf("exited ProbeRTT before round completed")
+	}
+	// Now priorDelivered == 30_000 -> round completes and timer already elapsed -> exit!
+	tExit := t1.Add(230 * time.Millisecond)
+	b2.onAck(tExit, 32_400, rateSample{priorDelivered: 30_000, rtt: rtt}, target)
+	if b2.mode != bbrProbeBW {
+		t.Fatalf("did not exit ProbeRTT once round completed after timer: mode=%v", b2.mode)
+	}
+	// Second cycle after another minRTTWindow.
+	t2 := tExit.Add(minRTTWindow + time.Second)
+	b2.onAck(t2, 40_000, rateSample{priorDelivered: 32_400, rtt: rtt}, target)
+	if b2.mode != bbrProbeRTT {
+		t.Fatalf("second cycle did not enter ProbeRTT")
+	}
+	b2.onAck(t2.Add(10*time.Millisecond), 50_000, rateSample{priorDelivered: 40_000, rtt: rtt}, target)
+	b2.onAck(t2.Add(250*time.Millisecond), 51_200, rateSample{priorDelivered: 50_000, rtt: rtt}, target)
+	if b2.mode != bbrProbeBW {
+		t.Fatalf("second cycle did not exit ProbeRTT: mode=%v", b2.mode)
+	}
+
+	// 3. Long idle pause (> minRTTWindow) while ProbeRTT timer is armed must exit
+	//    and NOT immediately re-enter ProbeRTT on the same ACK, even when the
+	//    exiting ACK has rs.rtt == 0 (leaving expired == true), and minAt must be
+	//    refreshed so the next ACK stays in ProbeBW.
+	b3 := newSteady(t0, true)
+	b3.onAck(t1, 20_000, rateSample{priorDelivered: 10_000}, target)
+	b3.onAck(t1.Add(10*time.Millisecond), 30_000, rateSample{priorDelivered: 20_000}, target)
+	tAfterIdle := t1.Add(minRTTWindow + 5*time.Second)
+	b3.onAck(tAfterIdle, 31_200, rateSample{priorDelivered: 30_000}, target)
+	if b3.mode != bbrProbeBW {
+		t.Fatalf("after long idle in ProbeRTT (rs.rtt==0): mode=%v, want bbrProbeBW (must not immediately re-enter)", b3.mode)
+	}
+	b3.onAck(tAfterIdle.Add(10*time.Millisecond), 32_400, rateSample{priorDelivered: 31_200}, target)
+	if b3.mode != bbrProbeBW {
+		t.Fatalf("next ACK after ProbeRTT exit re-entered ProbeRTT: mode=%v (minAt not refreshed)", b3.mode)
+	}
+
+	// 4. Unfilled (Startup) connection returns to bbrStartup after ProbeRTT,
+	//    and small-BDP window uses minCwndPackets*mss floor.
+	b4 := newSteady(t0, false)
+	b4.bw.update(2, 10_000) // BDP = 1000B < 4*mss
+	b4.onAck(t1, 20_000, rateSample{priorDelivered: 10_000, rtt: rtt}, minCwndPackets*mss)
+	if b4.mode != bbrProbeRTT {
+		t.Fatalf("unfilled entry: mode=%v, want bbrProbeRTT", b4.mode)
+	}
+	b4.onAck(t1.Add(10*time.Millisecond), 30_000, rateSample{priorDelivered: 20_000, rtt: rtt}, minCwndPackets*mss)
+	b4.onAck(t1.Add(250*time.Millisecond), 31_200, rateSample{priorDelivered: 30_000, rtt: rtt}, minCwndPackets*mss)
+	if b4.mode != bbrStartup {
+		t.Fatalf("unfilled exit: mode=%v, want bbrStartup", b4.mode)
+	}
+}
+
 // The repairs a round of tail packets gets: enough that the round seldom
 // fails as a whole, by the binomial chances of packets and repairs lost.
 func TestRepairsForAWholeRound(t *testing.T) {
