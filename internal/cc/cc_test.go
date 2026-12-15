@@ -298,3 +298,77 @@ func TestEstimatorSkipsAnOutage(t *testing.T) {
 		t.Fatalf("loss = %.3f with 400 of 1600 packets sent into an outage that was not skipped", loss)
 	}
 }
+
+func TestEstimatorRingWrapEvictionAndPhaseBits(t *testing.T) {
+	e := New()
+	base := time.Unix(2000, 0)
+	// Send past ring capacity so slots 0..31 wrap cleanly.
+	total := uint64(sentRingSize + 32)
+	for ctr := uint64(0); ctr < total; ctr++ {
+		e.OnSend(ctr, 1280, base.Add(time.Duration(ctr)*time.Millisecond))
+	}
+	// Evicted counter 0 must not match the wrapped slot held by sentRingSize.
+	if s := e.OnAck(Ack{Ctr: 0, Number: 0, Packets: 1, Bytes: 1280}, base.Add(time.Duration(sentRingSize+100)*time.Millisecond)); s.RTT != 0 {
+		t.Fatalf("evicted ctr 0 returned RTT=%v, want 0", s.RTT)
+	}
+	// Counter sentRingSize (in slot 0) must yield exact RTT, and a duplicate
+	// ACK for it must not produce a second RTT sample.
+	sendAt := time.Duration(sentRingSize) * time.Millisecond
+	ackAt := sendAt + 42*time.Millisecond
+	s := e.OnAck(Ack{Ctr: sentRingSize, Number: sentRingSize, Packets: 2, Bytes: 2560, RecvAt: sendAt + 20*time.Millisecond}, base.Add(ackAt))
+	if s.RTT != 42*time.Millisecond {
+		t.Fatalf("wrapped ctr %d RTT = %v, want 42ms", sentRingSize, s.RTT)
+	}
+	if dup := e.OnAck(Ack{Ctr: sentRingSize, Number: sentRingSize, Packets: 2, Bytes: 2560}, base.Add(ackAt+5*time.Millisecond)); dup.RTT != 0 {
+		t.Fatalf("duplicate ack returned RTT=%v, want 0", dup.RTT)
+	}
+	// A phase-upgraded counter with the same low bits must not collide with
+	// a phase-0 counter in the same ring slot.
+	const upgraded = (uint64(1) << 63) | 7
+	e.OnSend(upgraded, 1280, base.Add(ackAt+10*time.Millisecond))
+	if stale := e.OnAck(Ack{Ctr: sentRingSize + 7, Number: sentRingSize + 7, Packets: 3, Bytes: 3840}, base.Add(ackAt+50*time.Millisecond)); stale.RTT != 0 {
+		t.Fatalf("stale counter matched upgraded slot: RTT=%v, want 0", stale.RTT)
+	}
+	if got := e.OnAck(Ack{Ctr: upgraded, Number: sentRingSize + 8, Packets: 4, Bytes: 5120, RecvAt: ackAt + 30*time.Millisecond}, base.Add(ackAt+60*time.Millisecond)); got.RTT != 50*time.Millisecond {
+		t.Fatalf("upgraded counter RTT = %v, want 50ms", got.RTT)
+	}
+}
+
+func BenchmarkEstimatorOnSend(b *testing.B) {
+	e := New()
+	now := time.Now()
+	for i := uint64(0); i < sentRingSize+1024; i++ {
+		e.OnSend(i, 1300, now)
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	for i := 0; i < b.N; i++ {
+		e.OnSend(uint64(sentRingSize+1024+i), 1300, now)
+	}
+}
+
+func BenchmarkEstimatorOnSendAndAck(b *testing.B) {
+	e := New()
+	base := time.Now()
+	for i := uint64(0); i < sentRingSize+1024; i++ {
+		e.OnSend(i, 1300, base.Add(time.Duration(i)*time.Microsecond))
+	}
+	b.ReportAllocs()
+	b.ResetTimer()
+	var bytes uint64
+	for i := 0; i < b.N; i++ {
+		ctr := uint64(sentRingSize + 1024 + i)
+		t := base.Add(time.Duration(ctr) * time.Microsecond)
+		e.OnSend(ctr, 1300, t)
+		bytes += 1300
+		if i&15 == 15 {
+			e.OnAck(Ack{
+				Ctr:     ctr - 8,
+				Number:  ctr - 8,
+				Packets: ctr - 8,
+				Bytes:   bytes,
+				RecvAt:  time.Duration(ctr)*time.Microsecond + 20*time.Millisecond,
+			}, t.Add(40*time.Millisecond))
+		}
+	}
+}

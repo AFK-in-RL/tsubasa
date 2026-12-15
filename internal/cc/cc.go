@@ -34,8 +34,10 @@ import (
 type Estimator struct {
 	mu sync.Mutex
 
-	sent    map[uint64]sendInfo
-	maxSent int
+	// ring tracks recently sent packets in a pointer-free power-of-2 ring
+	// indexed by ctr&sentRingMask, lazily allocated on the first OnSend so
+	// unused path slots in a multi-path Link cost no memory.
+	ring *[sentRingSize]sendSlot
 
 	minRTT    time.Duration
 	minRTTAt  time.Time
@@ -107,16 +109,20 @@ func (w *windowedMin) add(v time.Duration, now time.Time) time.Duration {
 	return w.cur
 }
 
-type sendInfo struct {
-	at    time.Time
-	bytes int
+const (
+	sentRingSize = 1 << 14
+	sentRingMask = sentRingSize - 1
+	emptySendOff = math.MinInt64
+)
+
+type sendSlot struct {
+	ctr   uint64
+	atOff int64 // nanoseconds since e.epoch (emptySendOff means unoccupied)
 }
 
 // New returns an Estimator with 10-second min/max windows.
 func New() *Estimator {
 	return &Estimator{
-		sent:      make(map[uint64]sendInfo),
-		maxSent:   1 << 14,
 		rttWindow: 10 * time.Second,
 		bwWindow:  10 * time.Second,
 		owd:       windowedMin{window: 10 * time.Second},
@@ -125,20 +131,23 @@ func New() *Estimator {
 
 // OnSend records that the packet with monotonic counter ctr (wire size bytes)
 // left at time now.
-func (e *Estimator) OnSend(ctr uint64, bytes int, now time.Time) {
+func (e *Estimator) OnSend(ctr uint64, _ int, now time.Time) {
 	e.mu.Lock()
 	if e.epoch.IsZero() {
 		e.epoch = now
 	}
-	e.sent[ctr] = sendInfo{at: now, bytes: bytes}
-	if len(e.sent) > e.maxSent { // bounded; cumulative acks make stale entries safe to drop
-		for k := range e.sent {
-			delete(e.sent, k)
-			if len(e.sent) <= e.maxSent {
-				break
-			}
+	if e.ring == nil {
+		r := new([sentRingSize]sendSlot)
+		for i := range r {
+			r[i].atOff = emptySendOff
 		}
+		e.ring = r
 	}
+	off := int64(now.Sub(e.epoch))
+	if off == emptySendOff {
+		off = emptySendOff + 1
+	}
+	e.ring[ctr&sentRingMask] = sendSlot{ctr: ctr, atOff: off}
 	e.mu.Unlock()
 }
 
@@ -149,26 +158,30 @@ func (e *Estimator) OnAck(a Ack, now time.Time) Sample {
 	defer e.mu.Unlock()
 
 	var sample Sample
-	if si, ok := e.sent[a.Ctr]; ok {
-		// The receiver held the report for a.Hold: that is not the path's time.
-		// On a path faster than the clocks' steps the difference, or the whole
-		// elapsed time, can come out as nothing; a round trip is never nothing, and
-		// the sample is still one.
-		if elapsed := now.Sub(si.at); elapsed >= 0 {
-			rtt := max(elapsed-a.Hold, time.Microsecond)
-			sample.RTT = rtt
-			e.lastRTT = rtt
-			if e.minRTT == 0 || rtt < e.minRTT || now.Sub(e.minRTTAt) > e.rttWindow {
-				e.minRTT, e.minRTTAt = rtt, now
+	if e.ring != nil {
+		slot := &e.ring[a.Ctr&sentRingMask]
+		if slot.atOff != emptySendOff && slot.ctr == a.Ctr {
+			sentOff := time.Duration(slot.atOff)
+			// The receiver held the report for a.Hold: that is not the path's time.
+			// On a path faster than the clocks' steps the difference, or the whole
+			// elapsed time, can come out as nothing; a round trip is never nothing, and
+			// the sample is still one.
+			if elapsed := now.Sub(e.epoch) - sentOff; elapsed >= 0 {
+				rtt := max(elapsed-a.Hold, time.Microsecond)
+				sample.RTT = rtt
+				e.lastRTT = rtt
+				if e.minRTT == 0 || rtt < e.minRTT || now.Sub(e.minRTTAt) > e.rttWindow {
+					e.minRTT, e.minRTTAt = rtt, now
+				}
+				// Arrival by the receiver's clock less departure by this one: the way
+				// out's delay plus the constant by which the clocks differ. Its excess
+				// over the window's minimum is the queue on the way out.
+				owd := a.RecvAt - sentOff
+				sample.Queue = owd - e.owd.add(owd, now)
+				e.queue = sample.Queue
 			}
-			// Arrival by the receiver's clock less departure by this one: the way
-			// out's delay plus the constant by which the clocks differ. Its excess
-			// over the window's minimum is the queue on the way out.
-			owd := a.RecvAt - si.at.Sub(e.epoch)
-			sample.Queue = owd - e.owd.add(owd, now)
-			e.queue = sample.Queue
+			slot.atOff = emptySendOff
 		}
-		delete(e.sent, a.Ctr)
 	}
 
 	if e.haveLast && (a.Bytes < e.last.Bytes || a.Packets < e.last.Packets || a.Number < e.last.Number) {
