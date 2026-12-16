@@ -1364,6 +1364,9 @@ func (c *Conn) sendPacket(now time.Time, maxPacket int, withData bool) (bool, bo
 	c.lastSendAt = now
 	if c.inflight == 0 {
 		c.firstSentAt, c.deliveredAt = now, now
+		if c.appLimitedUntil > 0 {
+			c.cc.idleRestart = true
+		}
 	}
 	// A packet with no stream data in it (a ping, a probe, a window update) was
 	// not sent because there was data to send: what its delivery measures is
