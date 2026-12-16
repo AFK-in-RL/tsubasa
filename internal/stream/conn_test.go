@@ -1659,3 +1659,51 @@ func TestAProbeTimeoutSendsALostEndOfStream(t *testing.T) {
 		}
 	}
 }
+
+func TestNonElicitingGapsDoNotTriggerImmediateAck(t *testing.T) {
+	ackPkt := func(pn, largest uint64) []byte {
+		return appendAck(putUv(nil, pn), []ackRange{{lo: largest, hi: largest}}, 0)
+	}
+	pingPkt := func(pn uint64) []byte {
+		return append(putUv(nil, pn), fPing)
+	}
+
+	// 1. Gaps between pure ACKs (with no unacked eliciting packets) must not set ackNow or gapAckAt.
+	c := newConn(Config{Client: true, Send: func([]byte) error { return nil }})
+	now := time.Unix(1_700_000_000, 0)
+	c.onPacket(ackPkt(1, 0), now)
+	c.onPacket(ackPkt(3, 1), now.Add(time.Millisecond))
+	if c.ackNow || c.gapAckAt != 0 {
+		t.Fatalf("pure-ACK gap: ackNow=%v gapAckAt=%d, want false and 0", c.ackNow, c.gapAckAt)
+	}
+
+	// 2. A gap on an eliciting packet arms gapAckAt; once that ACK is sent, later
+	//    pure ACKs past gapAckAt must neither trigger ackNow nor disarm gapAckAt.
+	c.onPacket(pingPkt(5), now.Add(2*time.Millisecond))
+	if !c.ackNow || c.gapAckAt != 4+packetThresh {
+		t.Fatalf("eliciting gap: ackNow=%v gapAckAt=%d, want true and %d", c.ackNow, c.gapAckAt, 4+packetThresh)
+	}
+	c.sendPacket(now.Add(2*time.Millisecond), c.cfg.MaxPacket(), false)
+	c.onPacket(ackPkt(6, 2), now.Add(3*time.Millisecond))
+	c.onPacket(ackPkt(7, 3), now.Add(4*time.Millisecond))
+	if c.ackNow || c.gapAckAt != 4+packetThresh {
+		t.Fatalf("pure ACKs past gapAckAt: ackNow=%v gapAckAt=%d, want false and %d", c.ackNow, c.gapAckAt, 4+packetThresh)
+	}
+	c.onPacket(pingPkt(8), now.Add(5*time.Millisecond))
+	if !c.ackNow || c.gapAckAt != 0 {
+		t.Fatalf("eliciting packet past gapAckAt: ackNow=%v gapAckAt=%d, want true and 0", c.ackNow, c.gapAckAt)
+	}
+
+	// 3. When an eliciting packet is still waiting for a delayed ACK (elicitedNoAk > 0),
+	//    a gap revealed by a pure ACK still triggers an immediate ACK so the sender can
+	//    detect loss by packet threshold without waiting for ackDelay.
+	c2 := newConn(Config{Client: true, Send: func([]byte) error { return nil }})
+	c2.onPacket(pingPkt(1), now)
+	if c2.ackNow || c2.elicitedNoAk == 0 {
+		t.Fatalf("after first eliciting packet: ackNow=%v elicitedNoAk=%d, want false and >0", c2.ackNow, c2.elicitedNoAk)
+	}
+	c2.onPacket(ackPkt(5, 1), now.Add(time.Millisecond))
+	if !c2.ackNow {
+		t.Fatal("gap with pending elicitedNoAk: want ackNow=true")
+	}
+}
