@@ -122,9 +122,9 @@ func (s *Stream) pushDatagram(p []byte) (overrun bool) {
 }
 
 // fillDatagrams puts queued datagrams in the packet being built, oldest first,
-// dropping those too old to be of use and any no packet can hold. The caller
-// does not hold c.mu.
-func (c *Conn) fillDatagrams(b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame) {
+// dropping those too old to be of use and any no bare packet can hold. The
+// caller does not hold c.mu.
+func (c *Conn) fillDatagrams(b []byte, maxPacket int, frames []sentFrame, bare bool) ([]byte, []sentFrame) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
 	now := time.Now()
@@ -138,7 +138,7 @@ func (c *Conn) fillDatagrams(b []byte, maxPacket int, frames []sentFrame) ([]byt
 		}
 		nb := appendDatagram(b, d.s.id, d.b)
 		if len(nb) > maxPacket {
-			if len(frames) == 0 && len(b) <= datagramOverhead {
+			if len(frames) == 0 && bare {
 				// A packet with nothing else in it cannot hold it either.
 				c.dgOut[0] = outDatagram{}
 				c.dgOut = c.dgOut[1:]

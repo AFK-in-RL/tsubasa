@@ -175,3 +175,107 @@ func TestDatagramTooLarge(t *testing.T) {
 		t.Fatalf("the largest datagram allowed: %v", err)
 	}
 }
+
+// An ACK that already sits in the packet must neither make fillDatagrams drop
+// a legal datagram as "too large for any packet" nor let a riding delayed ACK
+// abort sendPacket with sent=false while leaving the datagram queued.
+func TestDatagramNotDroppedOrStalledByACK(t *testing.T) {
+	setup := func(t *testing.T, ranges int) (*Conn, *Stream, *int, *[][]byte) {
+		t.Helper()
+		var sent [][]byte
+		maxPkt := 1300
+		c := newConn(Config{
+			Client:    true,
+			MaxPacket: func() int { return maxPkt },
+			Send:      func(p []byte) error { sent = append(sent, append([]byte(nil), p...)); return nil },
+		})
+		s, err := c.Open("udp:x:1")
+		if err != nil {
+			t.Fatal(err)
+		}
+		s.openSent, s.openAcked = true, true
+		for i := 0; i < ranges; i++ {
+			pn := uint64(1 + i*2)
+			c.recvd.add(pn, pn+1)
+		}
+		c.largestRecv = uint64(1 + (ranges-1)*2)
+		c.largestAt = time.Now()
+		return c, s, &maxPkt, &sent
+	}
+
+	t.Run("ackNow_squeeze", func(t *testing.T) {
+		// Immediate ACK leaving 64 B (<= datagramOverhead) must push MaxDatagram()
+		// to the next packet rather than dropping it as too large for any packet.
+		c, s, _, sent := setup(t, 30)
+		if err := s.SendDatagram(make([]byte, c.MaxDatagram())); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		c.largestAt = now
+		c.ackNow = true
+		c.sendAll(now)
+		c.publish()
+		if st := c.Stats(); st.DatagramsDropped != 0 || len(c.dgOut) != 1 || len(*sent) != 1 {
+			t.Fatalf("ackNow squeeze: sent=%d dgDrop=%d qLen=%d, want 1 / 0 / 1", len(*sent), st.DatagramsDropped, len(c.dgOut))
+		}
+	})
+
+	t.Run("ackDue_ride_large_ack", func(t *testing.T) {
+		// Riding delayed ACK larger than datagramOverhead must yield to the
+		// datagram instead of aborting sendPacket with sent=false (leaving
+		// nextDeadline == 0 while the datagram stays queued).
+		c, s, _, sent := setup(t, 32)
+		if err := s.SendDatagram(make([]byte, c.MaxDatagram())); err != nil {
+			t.Fatal(err)
+		}
+		now := time.Now()
+		c.largestAt = now
+		c.ackNow = false
+		c.ackDue = now.Add(10 * time.Millisecond)
+		c.sendAll(now)
+		c.publish()
+		if st := c.Stats(); st.DatagramsSent != 1 || st.DatagramsDropped != 0 || len(c.dgOut) != 0 || len(*sent) != 1 {
+			t.Fatalf("ackDue ride: sent=%d dgSent=%d dgDrop=%d qLen=%d nextDeadline=%v, want 1 / 1 / 0 / 0",
+				len(*sent), st.DatagramsSent, st.DatagramsDropped, len(c.dgOut), c.nextDeadline(now))
+		}
+	})
+
+	t.Run("ping_keeps_riding_ack", func(t *testing.T) {
+		// Without queued datagrams, a riding delayed ACK must still ride on PING.
+		c, _, _, sent := setup(t, 32)
+		now := time.Now()
+		c.largestAt = now
+		c.ackDue = now.Add(10 * time.Millisecond)
+		c.pingDue = true
+		c.sendAll(now)
+		if len(*sent) != 1 {
+			t.Fatalf("ping with riding ACK: sent=%d, want 1", len(*sent))
+		}
+		_, frames, err := parsePacket((*sent)[0])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var sawAck, sawPing bool
+		for _, f := range frames {
+			sawAck = sawAck || f.typ == fAck
+			sawPing = sawPing || f.typ == fPing
+		}
+		if !sawAck || !sawPing {
+			t.Fatalf("ping packet frames: sawAck=%v sawPing=%v, want both true", sawAck, sawPing)
+		}
+	})
+
+	t.Run("shrunk_max_packet", func(t *testing.T) {
+		// If MaxPacket shrinks below what a bare packet can hold, drop it.
+		c, s, maxPkt, sent := setup(t, 1)
+		if err := s.SendDatagram(make([]byte, c.MaxDatagram())); err != nil {
+			t.Fatal(err)
+		}
+		*maxPkt = 600
+		c.sendAll(time.Now())
+		c.publish()
+		if st := c.Stats(); st.DatagramsDropped != 1 || len(c.dgOut) != 0 || len(*sent) != 0 {
+			t.Fatalf("shrunk MaxPacket: sent=%d dgDrop=%d qLen=%d, want 0 / 1 / 0", len(*sent), st.DatagramsDropped, len(c.dgOut))
+		}
+	})
+}

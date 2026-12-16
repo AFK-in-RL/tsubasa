@@ -1296,6 +1296,7 @@ func (c *Conn) sendPacket(now time.Time, maxPacket int, withData bool) (bool, bo
 	pn := c.pn
 	c.newData = false
 	b := binary.AppendUvarint(make([]byte, 0, maxPacket), pn)
+	pnLen := len(b)
 	// An ACK that is due only by its timer rides along with whatever else
 	// goes; it does not go alone before then.
 	hasAck, ackRides := false, !c.ackNow
@@ -1312,7 +1313,12 @@ func (c *Conn) sendPacket(now time.Time, maxPacket int, withData bool) (bool, bo
 	}
 	var frames []sentFrame
 	if withData {
-		b, frames = c.fill(b, maxPacket, frames)
+		b, frames = c.fill(b, maxPacket, frames, !hasAck)
+		if len(frames) == 0 && hasAck && ackRides {
+			if b2, f2 := c.fillDatagrams(b[:pnLen:pnLen], maxPacket, nil, true); len(f2) > 0 {
+				b, frames, hasAck = b2, f2, false
+			}
+		}
 		if len(frames) == 0 && c.pingDue && c.probesDue == 0 {
 			b = append(b, fPing)
 			frames = append(frames, sentFrame{typ: fPing})
@@ -1601,7 +1607,7 @@ func (c *Conn) queueWindowUpdates() {
 }
 
 // fill adds control frames, then data, to the packet.
-func (c *Conn) fill(b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame) {
+func (c *Conn) fill(b []byte, maxPacket int, frames []sentFrame, bare bool) ([]byte, []sentFrame) {
 	for len(c.ctrl) > 0 {
 		f := c.ctrl[0]
 		var nb []byte
@@ -1620,7 +1626,7 @@ func (c *Conn) fill(b []byte, maxPacket int, frames []sentFrame) ([]byte, []sent
 		frames = append(frames, sentFrame{typ: f.typ, id: f.id, max: f.max, off: f.off, code: f.code})
 		c.ctrl = c.ctrl[1:]
 	}
-	b, frames = c.fillDatagrams(b, maxPacket, frames)
+	b, frames = c.fillDatagrams(b, maxPacket, frames, bare)
 	c.mu.Lock()
 	ss := make([]*Stream, 0, len(c.streams))
 	for _, s := range c.streams {
