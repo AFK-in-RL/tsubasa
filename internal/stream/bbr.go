@@ -34,6 +34,7 @@ type bbr struct {
 	cycleAt       time.Time
 	probeRTTUntil time.Time
 	probeRTTFrom  uint64 // the round its time began in
+	idleRestart   bool   // waiting for an RTT sample after an idle gap; skips ProbeRTT once
 	rng           *rand.Rand
 
 	// Startup ends early when the round trip grows: a queue is building, and
@@ -161,7 +162,9 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 		b.bw.update(b.round, rs.rate)
 		b.pathSampled = b.pathSampled || !rs.appLimited
 	}
-	if rs.rtt > 0 && (b.minRTT == 0 || rs.rtt <= b.minRTT || now.Sub(b.minAt) > minRTTWindow) {
+	expired := b.minRTT > 0 && !b.minAt.IsZero() && now.Sub(b.minAt) > minRTTWindow
+	wasProbeRTT := b.mode == bbrProbeRTT
+	if rs.rtt > 0 && (b.minRTT == 0 || rs.rtt < b.minRTT || expired) {
 		b.minRTT, b.minAt = rs.rtt, now
 	}
 	switch b.mode {
@@ -197,9 +200,12 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 			}
 		}
 	}
-	if b.mode != bbrProbeRTT && b.minRTT > 0 && now.Sub(b.minAt) > minRTTWindow {
+	if !wasProbeRTT && expired && !b.idleRestart && inflight > 0 {
 		b.mode, b.pacingGain, b.cwndGain = bbrProbeRTT, 1, 1
 		b.probeRTTUntil = time.Time{}
+	}
+	if rs.rtt > 0 {
+		b.idleRestart = false
 	}
 }
 

@@ -342,3 +342,100 @@ func TestProbeRTTEndsForASenderWithData(t *testing.T) {
 		t.Fatalf("600 ms with the window of ProbeRTT full: mode %v, want probe-bw", b.mode)
 	}
 }
+
+// Continuous transfer: expired minRTT must trigger ProbeRTT even when the ACK
+// after minRTTWindow carries an RTT sample, and equal samples before
+// minRTTWindow must not push minAt forward forever.
+func TestProbeRTTEntersWhenMinRTTExpiresWithRTTSample(t *testing.T) {
+	b := probing(10e6)
+	t0 := time.Unix(2000, 0)
+	b.minRTT, b.minAt = 100*time.Millisecond, t0
+	var delivered uint64 = 1 << 20
+	for s := 1; s <= 9; s++ {
+		now := t0.Add(time.Duration(s) * time.Second)
+		prior := delivered
+		delivered += 1200
+		b.onAck(now, delivered, rateSample{rate: 10e6, priorDelivered: prior, rtt: 100 * time.Millisecond}, b.bdp())
+		if b.mode != bbrProbeBW {
+			t.Fatalf("at %ds: entered %v prematurely", s, b.mode)
+		}
+	}
+	if !b.minAt.Equal(t0) {
+		t.Fatalf("equal RTT sample pushed minAt from %v to %v", t0, b.minAt)
+	}
+	prior := delivered
+	delivered += 1200
+	tExp := t0.Add(minRTTWindow + 100*time.Millisecond)
+	b.onAck(tExp, delivered, rateSample{rate: 10e6, priorDelivered: prior, rtt: 110 * time.Millisecond}, b.bdp())
+	if b.mode != bbrProbeRTT {
+		t.Fatalf("after minRTTWindow with 110ms RTT sample: mode %v, want probe-rtt", b.mode)
+	}
+	if b.minRTT != 110*time.Millisecond || !b.minAt.Equal(tExp) {
+		t.Fatalf("minRTT/minAt after expiry = %v / %v, want 110ms / %v", b.minRTT, b.minAt, tExp)
+	}
+}
+
+// Restarting from idle exempts the first flight from ProbeRTT until an ACK
+// carries an RTT sample, after which subsequent continuous expiry probes normally.
+func TestProbeRTTIdleRestartExemption(t *testing.T) {
+	t0 := time.Unix(2000, 0)
+	b := probing(10e6)
+	b.minRTT, b.minAt = 100*time.Millisecond, t0
+	b.idleRestart = true
+	tIdle := t0.Add(minRTTWindow + 2*time.Second)
+	b.onAck(tIdle, 1000, rateSample{rate: 10e6, priorDelivered: 0, rtt: 0}, 2400)
+	if b.mode != bbrProbeBW || !b.idleRestart {
+		t.Fatalf("ACK without RTT sample: mode=%v idleRestart=%v, want probe-bw / true", b.mode, b.idleRestart)
+	}
+	tIdle2 := tIdle.Add(20 * time.Millisecond)
+	b.onAck(tIdle2, 2200, rateSample{rate: 10e6, priorDelivered: 1000, rtt: 105 * time.Millisecond}, 1200)
+	if b.mode != bbrProbeBW || b.idleRestart {
+		t.Fatalf("ACK with RTT sample: mode=%v idleRestart=%v, want probe-bw / false", b.mode, b.idleRestart)
+	}
+	if b.minRTT != 105*time.Millisecond || !b.minAt.Equal(tIdle2) {
+		t.Fatalf("idle restart minRTT/minAt = %v / %v, want 105ms / %v", b.minRTT, b.minAt, tIdle2)
+	}
+	tNext := tIdle2.Add(minRTTWindow + 100*time.Millisecond)
+	b.onAck(tNext, 3400, rateSample{rate: 10e6, priorDelivered: 2200, rtt: 105 * time.Millisecond}, b.bdp())
+	if b.mode != bbrProbeRTT {
+		t.Fatalf("subsequent continuous expiry: mode=%v, want probe-rtt", b.mode)
+	}
+
+	// Final ACK that drains inflight to 0 on expiry must not enter ProbeRTT
+	// (otherwise a subsequent idle gap leaves ProbeRTT pending for the next burst).
+	b3 := probing(10e6)
+	b3.minRTT, b3.minAt = 100*time.Millisecond, t0
+	b3.onAck(t0.Add(minRTTWindow+100*time.Millisecond), 1200, rateSample{rate: 10e6, priorDelivered: 0, rtt: 100 * time.Millisecond}, 0)
+	if b3.mode != bbrProbeBW {
+		t.Fatalf("final ACK draining inflight to 0: mode=%v, want probe-bw", b3.mode)
+	}
+
+	// Conn sets idleRestart on restart from an idle gap (appLimitedUntil > 0, inflight == 0),
+	// and leaves it false when restarting with a full backlog (appLimitedUntil == 0).
+	c := newConn(Config{Client: true, Send: func([]byte) error { return nil }})
+	c.cc = probing(1e6)
+	c.cc.minRTT, c.cc.minAt = 50*time.Millisecond, t0
+	c.sendAll(t0) // empty send marks appLimitedUntil
+	s, err := c.Open("idle:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.Write(make([]byte, 200<<10)) // >= 1 BDP
+	c.sendAll(t0.Add(time.Second))
+	if !c.cc.idleRestart {
+		t.Fatal("expected idle restart to set cc.idleRestart")
+	}
+
+	c2 := newConn(Config{Client: true, Send: func([]byte) error { return nil }})
+	c2.cc = probing(1e6)
+	c2.cc.minRTT, c2.cc.minAt = 50*time.Millisecond, t0
+	s2, err := c2.Open("busy:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s2.Write(make([]byte, 200<<10)) // >= 1 BDP with appLimitedUntil == 0
+	c2.sendAll(t0)
+	if c2.cc.idleRestart {
+		t.Fatal("expected non-app-limited send to leave cc.idleRestart false")
+	}
+}
