@@ -564,14 +564,14 @@ func (c *Conn) onPacket(p []byte, now time.Time) {
 		}
 	}
 	if pn > c.largestRecv || c.largestAt.IsZero() {
-		if !c.largestAt.IsZero() && pn != c.largestRecv+1 {
+		if (eliciting || c.elicitedNoAk > 0) && !c.largestAt.IsZero() && pn != c.largestRecv+1 {
 			c.ackNow = true // a gap: tell the sender at once
 			// and again once enough later packets are in for its rule to
 			// take the missing one for lost, as TCP's duplicate ACKs do
 			if m := c.largestRecv + 1; pn < m+packetThresh {
 				c.gapAckAt = m + packetThresh
 			}
-		} else if c.gapAckAt != 0 && pn >= c.gapAckAt {
+		} else if (eliciting || c.elicitedNoAk > 0) && c.gapAckAt != 0 && pn >= c.gapAckAt {
 			c.ackNow = true
 			c.gapAckAt = 0
 		}
