@@ -3,11 +3,11 @@
 package fec
 
 // A kernel multiplies a run of bytes by one coefficient with the processor's
-// vector instructions. There are five, for the processors of the last years:
-// on amd64 GFNI at 512 bits and at 256, and AVX2; on arm64 NEON, with and
-// without the three-way exclusive-or of the SHA-3 instructions. Anything
-// older, or of another kind, uses the table of products in Go, which is what
-// the kernels are checked against, coefficient by coefficient.
+// vector instructions. There are six: on amd64 GFNI at 512 bits and at 256,
+// AVX2, and SSSE3; on arm64 NEON, with and without the three-way exclusive-or
+// of the SHA-3 instructions. Anything older, or of another kind, uses the table
+// of products in Go, which is what the kernels are checked against, coefficient
+// by coefficient.
 //
 // Both functions take slices of equal length, a multiple of block and not
 // empty (a kernel whose block is 1 takes any length). mulAdd does

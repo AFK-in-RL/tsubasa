@@ -22,6 +22,12 @@ func mulAddAVX2(tab *[32]byte, dst, src *byte, n int)
 func mulAVX2(tab *[32]byte, dst, src *byte, n int)
 
 //go:noescape
+func mulAddSSSE3(tab *[32]byte, dst, src *byte, n int)
+
+//go:noescape
+func mulSSSE3(tab *[32]byte, dst, src *byte, n int)
+
+//go:noescape
 func mulAddGFNI512(m uint64, dst, src *byte, n int)
 
 //go:noescape
@@ -87,6 +93,13 @@ var kernels = func() []kernel {
 			},
 			mul: func(dst, src []byte, c byte) {
 				mulAVX2(&nibbles[c], unsafe.SliceData(dst), unsafe.SliceData(src), len(dst))
+			}},
+		{name: "ssse3", block: 16, usable: cpu.X86.HasSSSE3, why: "no SSSE3",
+			mulAdd: func(dst, src []byte, c byte) {
+				mulAddSSSE3(&nibbles[c], unsafe.SliceData(dst), unsafe.SliceData(src), len(dst))
+			},
+			mul: func(dst, src []byte, c byte) {
+				mulSSSE3(&nibbles[c], unsafe.SliceData(dst), unsafe.SliceData(src), len(dst))
 			}},
 	}
 	return ks

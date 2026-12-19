@@ -188,3 +188,69 @@ wmultail:
 wmuldone:
 	VZEROUPPER
 	RET
+
+// The SSSE3 kernels: the same nibble shuffle with 128-bit instructions, for
+// processors without AVX2 (including KVM x86-64-v2 guests). n is a multiple
+// of 16 and not zero.
+
+// func mulAddSSSE3(tab *[32]byte, dst, src *byte, n int)
+TEXT ·mulAddSSSE3(SB), NOSPLIT, $0-32
+	MOVQ       tab+0(FP), AX
+	MOVQ       dst+8(FP), DI
+	MOVQ       src+16(FP), SI
+	MOVQ       n+24(FP), CX
+	MOVOU      (AX), X0
+	MOVOU      16(AX), X1
+	MOVQ       $0x0f0f0f0f0f0f0f0f, DX
+	MOVQ       DX, X2
+	PUNPCKLQDQ X2, X2
+
+saddloop:
+	MOVOU  (SI), X3
+	MOVO   X3, X4
+	PSRLQ  $4, X4
+	PAND   X2, X3
+	PAND   X2, X4
+	MOVO   X0, X5
+	MOVO   X1, X6
+	PSHUFB X3, X5
+	PSHUFB X4, X6
+	PXOR   X6, X5
+	MOVOU  (DI), X7
+	PXOR   X7, X5
+	MOVOU  X5, (DI)
+	ADDQ   $16, SI
+	ADDQ   $16, DI
+	SUBQ   $16, CX
+	JNZ    saddloop
+	RET
+
+// func mulSSSE3(tab *[32]byte, dst, src *byte, n int)
+TEXT ·mulSSSE3(SB), NOSPLIT, $0-32
+	MOVQ       tab+0(FP), AX
+	MOVQ       dst+8(FP), DI
+	MOVQ       src+16(FP), SI
+	MOVQ       n+24(FP), CX
+	MOVOU      (AX), X0
+	MOVOU      16(AX), X1
+	MOVQ       $0x0f0f0f0f0f0f0f0f, DX
+	MOVQ       DX, X2
+	PUNPCKLQDQ X2, X2
+
+smulloop:
+	MOVOU  (SI), X3
+	MOVO   X3, X4
+	PSRLQ  $4, X4
+	PAND   X2, X3
+	PAND   X2, X4
+	MOVO   X0, X5
+	MOVO   X1, X6
+	PSHUFB X3, X5
+	PSHUFB X4, X6
+	PXOR   X6, X5
+	MOVOU  X5, (DI)
+	ADDQ   $16, SI
+	ADDQ   $16, DI
+	SUBQ   $16, CX
+	JNZ    smulloop
+	RET
