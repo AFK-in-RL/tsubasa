@@ -131,7 +131,7 @@ func TestAssembleSizesAndCuts(t *testing.T) {
 // across them) read back as a valid ClientHello for the name asked, proving the
 // reader handles a browser's framing and not only this package's.
 func TestReadChromesRealInitialFlight(t *testing.T) {
-	s, err := os.ReadFile("testdata/chrome158_quic_initial_flight.hex")
+	s, err := os.ReadFile("testdata/chrome159_quic_initial_flight.hex")
 	if err != nil {
 		t.Fatal(err)
 	}

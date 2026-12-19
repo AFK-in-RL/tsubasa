@@ -11,11 +11,11 @@ import (
 	"sync"
 )
 
-// The browser a handshake of this build takes after: Chrome 158, as recorded
+// The browser a handshake of this build takes after: Chrome 159, as recorded
 // by cmd/hellocap. The ClientHello is the template; the transport parameters
 // are made for each connection the way that browser makes them.
 
-//go:embed chrome/quic_clienthello_158.hex
+//go:embed chrome/quic_clienthello_159.hex
 var chromeQUICHelloHex []byte
 
 var chromeQUIC = sync.OnceValues(func() (*Template, error) {
@@ -29,7 +29,7 @@ var chromeQUIC = sync.OnceValues(func() (*Template, error) {
 // ChromeQUIC is the template of Chrome's QUIC ClientHello.
 func ChromeQUIC() (*Template, error) { return chromeQUIC() }
 
-//go:embed chrome/tls_clienthello_158.hex
+//go:embed chrome/tls_clienthello_159.hex
 var chromeTLSHelloHex []byte
 
 var chromeTLS = sync.OnceValues(func() (*Template, error) {
@@ -58,9 +58,10 @@ var chromeParams = []struct {
 	{0x07, []byte{0x80, 0x60, 0x00, 0x00}}, // initial_max_stream_data_uni
 	{0x08, []byte{0x40, 0x64}},             // initial_max_streams_bidi: 100
 	{0x09, []byte{0x40, 0x67}},             // initial_max_streams_uni: 103
+	{0x0e, []byte{0x05}},                   // active_connection_id_limit: 5
 	{0x0f, nil},                            // initial_source_connection_id: empty
 	{0x20, []byte{0x80, 0x01, 0x00, 0x00}}, // max_datagram_frame_size: 65536
-	{0x3128, []byte("ORIG")},               // google_connection_options
+	{0x3128, []byte("ORIGNOIP")},           // google_connection_options
 }
 
 const (

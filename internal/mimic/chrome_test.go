@@ -69,8 +69,8 @@ func checkChromeParams(t *testing.T, body []byte) (order []uint64, greaseLen int
 			t.Fatalf("parameter %#x is not one Chrome sends", id)
 		}
 	}
-	if len(order) != 13 || greases != 1 || versions != 1 {
-		t.Fatalf("%d parameters, %d reserved, %d version_information; want 13, 1 and 1", len(order), greases, versions)
+	if len(order) != 14 || greases != 1 || versions != 1 {
+		t.Fatalf("%d parameters, %d reserved, %d version_information; want 14, 1 and 1", len(order), greases, versions)
 	}
 	return order, greaseLen
 }
@@ -79,7 +79,7 @@ func checkChromeParams(t *testing.T, body []byte) (order []uint64, greaseLen int
 // what the generator makes passes it too, and varies as the captures do: the
 // order, the reserved parameter's length, which way round the versions are.
 func TestTransportParamsAreChromes(t *testing.T) {
-	raw, err := os.ReadFile("testdata/chrome158_quic_transport_params.hex")
+	raw, err := os.ReadFile("testdata/chrome159_quic_transport_params.hex")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -112,7 +112,7 @@ func TestTransportParamsAreChromes(t *testing.T) {
 		}
 		key := ""
 		for _, id := range order {
-			if _, isFixed := map[uint64]bool{0x01: true, 0x03: true, 0x04: true, 0x05: true, 0x06: true, 0x07: true, 0x08: true, 0x09: true, 0x0f: true, 0x20: true, 0x3128: true}[id]; isFixed {
+			if _, isFixed := map[uint64]bool{0x01: true, 0x03: true, 0x04: true, 0x05: true, 0x06: true, 0x07: true, 0x08: true, 0x09: true, 0x0e: true, 0x0f: true, 0x20: true, 0x3128: true}[id]; isFixed {
 				key += string(rune(id))
 			} else if id == paramVersionInformation {
 				key += "V"
@@ -153,8 +153,8 @@ func TestEmbeddedTemplateBuildsAChromeSizedHello(t *testing.T) {
 	if tmpl.HybridKeyLen() != 1216 || tmpl.X25519KeyLen() != 32 {
 		t.Fatalf("key shares of %d and %d bytes", tmpl.HybridKeyLen(), tmpl.X25519KeyLen())
 	}
-	// The capture is 1913 bytes for a name of 9 bytes, an ECH payload of 176 and a
-	// reserved transport parameter of 10. A hello built here is that size, give
+	// The capture is 1956 bytes for a name of 9 bytes, an ECH payload of 208 and a
+	// reserved transport parameter of 8. A hello built here is that size, give
 	// or take exactly what its own name, payload and reserved parameter differ by.
 	ref, _, err := ParseClientHello(loadChromeHello(t))
 	if err != nil {
@@ -171,7 +171,7 @@ func TestEmbeddedTemplateBuildsAChromeSizedHello(t *testing.T) {
 		return len(ch.ServerName()), len(p), g
 	}
 	rn, rp, rg := variable(ref)
-	if len(loadChromeHello(t)) != 1913 || rn != 9 || rp != 176 || rg != 10 {
+	if len(loadChromeHello(t)) != 1956 || rn != 9 || rp != 208 || rg != 8 {
 		t.Fatalf("the capture is %d bytes with a name of %d, a payload of %d and a reserved parameter of %d", len(loadChromeHello(t)), rn, rp, rg)
 	}
 	rng := mrand.New(mrand.NewPCG(1, 1))
@@ -182,7 +182,7 @@ func TestEmbeddedTemplateBuildsAChromeSizedHello(t *testing.T) {
 			t.Fatal(err)
 		}
 		name, payload, grease := variable(c.ch)
-		if want := 1913 + (name - rn) + (payload - rp) + (grease - rg); len(c.hello) != want {
+		if want := 1956 + (name - rn) + (payload - rp) + (grease - rg); len(c.hello) != want {
 			t.Fatalf("a hello of %d bytes; Chrome's with the same name, payload and reserved parameter would be %d", len(c.hello), want)
 		}
 		sizes[len(c.hello)] = true
@@ -195,7 +195,7 @@ func TestEmbeddedTemplateBuildsAChromeSizedHello(t *testing.T) {
 // tlsCaptures are Chrome's ClientHellos over TCP from the test data.
 func tlsCaptures(t *testing.T) [][]byte {
 	t.Helper()
-	raw, err := os.ReadFile("testdata/chrome158_tls_clienthellos.hex")
+	raw, err := os.ReadFile("testdata/chrome159_tls_clienthellos.hex")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -317,7 +317,7 @@ func TestChromeTLSTemplateDrawsReservedValuesAsTheBrowserDoes(t *testing.T) {
 			}
 			order = append(order, byte(e.Type>>8), byte(e.Type))
 		}
-		if reservedExts != 2 || len(h.Extensions) != 19 || len(h.SessionID) != 32 {
+		if reservedExts != 2 || len(h.Extensions) != 20 || len(h.SessionID) != 32 {
 			t.Fatalf("hello %d: %d reserved extensions of %d, session id of %d bytes", n, reservedExts, len(h.Extensions), len(h.SessionID))
 		}
 		orders[string(order[2:len(order)-2])] = true
