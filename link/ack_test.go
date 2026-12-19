@@ -119,3 +119,40 @@ func TestReportsAreNotReported(t *testing.T) {
 		t.Fatalf("the report counts %d packets; the report and %d more arrived", f.Ack.Packets, len(wires))
 	}
 }
+
+// EncodeAcks waiting on rmu must take its timestamp after acquiring the lock,
+// so a concurrent Decode updating highAt cannot make hold negative and wrap
+// uint32 to ~4294 seconds.
+func TestEncodeAcksHoldDoesNotUnderflowWhenWaitingForLock(t *testing.T) {
+	a, b := pair(t)
+	b.EnableAcks()
+
+	b.rmu.Lock()
+	ready := make(chan struct{})
+	acksCh := make(chan [][]byte, 1)
+	go func() {
+		close(ready)
+		acksCh <- b.EncodeAcks()
+	}()
+	<-ready
+	time.Sleep(time.Millisecond)
+	b.paths[0].highAt = time.Now()
+	b.paths[0].owed = true
+	b.rmu.Unlock()
+
+	acks := <-acksCh
+	if len(acks) != 1 {
+		t.Fatalf("got %d acks, want 1", len(acks))
+	}
+	pl, err := a.sess.Open(acks[0])
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := frame.Parse(pl)
+	if err != nil || f.Type != frame.TypeAck {
+		t.Fatalf("parse ack: %+v, %v", f, err)
+	}
+	if f.Ack.Hold > 10_000_000 {
+		t.Fatalf("Hold underflowed: %d us", f.Ack.Hold)
+	}
+}
