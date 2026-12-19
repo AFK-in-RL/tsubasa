@@ -1169,6 +1169,39 @@ func TestResumeIgnoresAnotherPathsMemory(t *testing.T) {
 	}
 }
 
+// A burst that finishes before crCheck moves from crUnvalidated to crValidating
+// has all of its unvalidated packets settled in onPacket before crCheck runs on
+// the same turn. crCheck must judge the jump on entering crValidating, or the
+// connection remains in crValidating with b.hold set because no further crPhase
+// packets remain to trigger crFate.
+func TestResumeJudgesWhenUnvalidatedPacketsSettleBeforeCheck(t *testing.T) {
+	t0 := time.Now()
+	c := &Conn{cc: newBBR(1300)}
+	c.crStart(&Resume{Bandwidth: 10e6, MinRTT: 100 * time.Millisecond})
+
+	// Drive the state machine directly in Conn.run's order: onPacket -> sendAll(crCheck).
+	c.minRTT = 100 * time.Millisecond
+	c.backlog = uint64(c.cc.initCwnd) + 64*1024
+	c.crCheck(t0)
+	if c.cr.state != crUnvalidated || !c.cc.hold {
+		t.Fatalf("state=%d hold=%v, want crUnvalidated with hold=true", c.cr.state, c.cc.hold)
+	}
+
+	// Simulate an unvalidated packet being sent, then settled by an incoming
+	// report arriving at t0 + minRTT (before crCheck runs on the same turn).
+	p := &sentPacket{pn: 1, at: t0, size: 1200, phase: crPhase}
+	c.pn = 1
+	c.cr.sent = float64(p.size)
+	c.crFate(p, float64(p.size), 0)
+
+	// Same turn: crCheck runs after onPacket, sees now >= cr.until, and enters crValidating.
+	c.crCheck(t0.Add(100 * time.Millisecond))
+	if c.cr.state != crDone || c.cr.outcome != "validated" || c.cc.hold {
+		t.Fatalf("after crCheck: state=%d outcome=%q hold=%v, want crDone/validated/hold=false",
+			c.cr.state, c.cr.outcome, c.cc.hold)
+	}
+}
+
 // Packets spread over two paths, one 15 ms slower than the other, arrive out
 // of order: after the first ones counted missing turn up, the receiver waits
 // as long as they were late, and repairs stop being sent for nothing.

@@ -102,6 +102,7 @@ func (c *Conn) crCheck(now time.Time) {
 	case crUnvalidated:
 		if !now.Before(cr.until) {
 			cr.state, cr.lastPN = crValidating, c.pn
+			c.crJudge()
 		}
 	}
 }
