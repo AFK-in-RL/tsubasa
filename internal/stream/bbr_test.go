@@ -347,3 +347,45 @@ func TestAStaleShortestRoundTripIsMeasuredNotAssumed(t *testing.T) {
 		t.Fatal("a sample as short as the minimum, and ProbeRTT all the same")
 	}
 }
+
+// Drain paces at (1/bbrHighGain) * bw * lossFactor(), so under heavy random
+// loss (p > 1 - 1/bbrHighGain ≈ 65.3%) a backlogged sender's steady-state
+// inflight exceeds the bare delivered BDP. Scaling the Drain exit threshold by
+// lossFactor() matches cwnd and pacingRate and avoids holding the sender in
+// Drain across multiple bandwidth-filter windows.
+func TestDrainExitsUnderHeavyRandomLoss(t *testing.T) {
+	const (
+		rtt  = 160 * time.Millisecond
+		bw   = 12.5e6 // 100 Mbit/s delivered
+		loss = 0.70
+	)
+	b := newBBR(1200)
+	b.minRTT = rtt
+	b.minAt = time.Unix(1_700_000_000, 0)
+	b.bw.update(1, bw)
+	b.pathSampled = true
+	b.filled = true
+	b.mode, b.pacingGain, b.cwndGain = bbrDrain, 1/bbrHighGain, bbrHighGain
+	fold(b, 4, loss, loss)
+
+	// One RTT of steady-state Drain pacing at loss = 70%:
+	// inflight = pacingRate * rtt ≈ (0.3466 / 0.30) * bdp ≈ 1.155 * bdp.
+	now := b.minAt
+	var delivered uint64
+	for round := 0; round < 5; round++ {
+		inflight := int(b.pacingRate(rtt) * rtt.Seconds())
+		prior := delivered
+		delivered += uint64(float64(inflight) * (1 - loss))
+		now = now.Add(rtt)
+		b.onAck(now, delivered, rateSample{
+			rate:           float64(delivered-prior) / rtt.Seconds(),
+			priorDelivered: prior,
+			rtt:            rtt,
+		}, inflight)
+		if b.mode == bbrProbeBW {
+			return
+		}
+	}
+	t.Fatalf("still in %v after 5 rounds at %.0f%% random loss (inflight %d, bdp %d, lossFactor %.2f, bw %.2f MB/s)",
+		b.mode, loss*100, int(b.pacingRate(rtt)*rtt.Seconds()), b.bdp(), b.lossFactor(), b.bw.get()/1e6)
+}

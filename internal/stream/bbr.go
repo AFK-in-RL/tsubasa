@@ -205,7 +205,7 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 			b.mode, b.pacingGain, b.cwndGain = bbrDrain, 1/bbrHighGain, bbrHighGain
 		}
 	case bbrDrain:
-		if inflight <= b.bdp() {
+		if inflight <= int(float64(b.bdp())*b.lossFactor()) {
 			b.enterProbeBW(now)
 		}
 	case bbrProbeBW:
