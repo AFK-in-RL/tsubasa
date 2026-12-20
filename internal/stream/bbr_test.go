@@ -394,3 +394,151 @@ func TestDrainEndsWhereMostOfWhatIsSentIsLost(t *testing.T) {
 		t.Fatalf("drain did not end at the path's worth in flight: %v", c.mode)
 	}
 }
+
+// A cold start under heavy random loss cannot double its deliveries before
+// random loss is measured, so startup exits early with fateRuns == 0. Drain
+// holds at 0.75 pacing gain until lossRoundPackets of phase-0 traffic settle;
+// when that sample shows heavy random loss, the controller resumes startup
+// once with loss compensation active, ignores rounds matching the measured
+// random loss in overrun(), and settles into ProbeBW once excess loss appears
+// without re-entering startup again. A normal (non-restarted) startup with a
+// pre-existing phase-0 sample keeps the original overrun() behavior.
+func TestColdStartLearnsRandomLossInDrainAndResumesStartup(t *testing.T) {
+	const (
+		pkt  = 1200
+		rtt  = 100 * time.Millisecond
+		rate = 125e3 // 1 Mbit/s: BDP is 12.5 kB, well below foldFate's 64 KiB
+	)
+	stallStartup := func() (*bbr, time.Time, uint64) {
+		b := newBBR(pkt)
+		now, delivered := time.Unix(1_700_000_000, 0), uint64(0)
+		for r := 0; r < 6 && b.mode == bbrStartup; r++ {
+			rounds(b, &now, &delivered, 1, rate, 60)
+		}
+		if b.mode != bbrDrain || b.fateRuns != 0 {
+			t.Fatalf("after stalled startup under 60%% loss: mode %v fateRuns %d, want drain and 0", b.mode, b.fateRuns)
+		}
+		return b, now, delivered
+	}
+
+	drainProbe := func(b *bbr, now *time.Time, delivered *uint64, dropFn func(i int) bool) (pkts int, sawHoldGain bool) {
+		for i := 0; i < 64; i++ {
+			lost := dropFn(i)
+			b.onePacket(0, pkt, lost)
+			if !lost {
+				prior := *delivered
+				*delivered += pkt
+				*now = now.Add(15 * time.Millisecond)
+				b.onAck(*now, *delivered, rateSample{rate: rate * 0.4, priorDelivered: prior, rtt: rtt}, b.bdp()/2)
+			}
+			if b.mode == bbrDrain && b.pacingGain == 0.75 {
+				sawHoldGain = true
+			}
+			if i+1 < lossRoundPackets && b.fateRuns != 0 {
+				t.Fatalf("folded phase-0 sample early at %d packets (want >= %d)", i+1, lossRoundPackets)
+			}
+			if b.mode != bbrDrain {
+				return i + 1, sawHoldGain
+			}
+		}
+		return 64, sawHoldGain
+	}
+
+	// 1. Random 60% loss in Drain: holds at 0.75 gain, folds at lossRoundPackets
+	// (well below 64 KiB), and resumes Startup with lossFactor active.
+	b, now, delivered := stallStartup()
+	nPkts, sawHold := drainProbe(b, &now, &delivered, func(i int) bool { return i%5 < 3 })
+	if !sawHold {
+		t.Fatal("drain did not switch to 0.75 pacing gain while waiting for phase-0 sample")
+	}
+	if b.mode != bbrStartup || b.filled || b.fateRuns != 1 || b.lossFactor() < 2.0 {
+		t.Fatalf("after %d drain packets under 60%% loss: mode %v filled %v fateRuns %d lossFactor %.2f", nPkts, b.mode, b.filled, b.fateRuns, b.lossFactor())
+	}
+	if nPkts >= (64<<10)/pkt {
+		t.Fatalf("needed %d packets (>= 64 KiB) to resume startup; shortened threshold did not apply", nPkts)
+	}
+
+	// 2. Resumed Startup must NOT trip overrun() on rounds matching the measured
+	// 60% random loss, even when consecutive rounds deliver alike.
+	rounds(b, &now, &delivered, 3, 1e6, 60)
+	if b.mode != bbrStartup || b.filled || b.lossRounds != 0 {
+		t.Fatalf("resumed startup tripped overrun() on rounds matching measured random loss: mode %v filled %v lossRounds %d", b.mode, b.filled, b.lossRounds)
+	}
+
+	// 3. When loss jumps well above the measured 60% random loss (e.g. 85% over
+	// a bottleneck/limiter) for lossRoundsOver equal-delivery rounds, overrun()
+	// ends the resumed Startup and clamps bw to what those rounds delivered
+	// (5e6, below the earlier 15e6 peak), then Drain moves on to ProbeBW
+	// without re-entering Startup again.
+	rounds(b, &now, &delivered, 1, 15e6, 60) // higher peak before bottleneck
+	rounds(b, &now, &delivered, 3, 5e6, 85)  // 1st closes prior round, 2nd & 3rd close two 85%-loss rounds -> overrun()
+	if !b.filled || !near(b.bw.get(), 5e6) {
+		t.Fatalf("resumed startup did not exit via overrun() at 5e6 after excess loss: filled %v est %.3g lossRounds %d", b.filled, b.bw.get(), b.lossRounds)
+	}
+	if b.mode == bbrDrain {
+		prior := delivered
+		delivered += pkt
+		now = now.Add(rtt)
+		b.onAck(now, delivered, rateSample{rate: 5e6, priorDelivered: prior, rtt: rtt}, b.bdp())
+	}
+	if b.mode != bbrProbeBW || !b.filled {
+		t.Fatalf("second startup did not settle into probe-bw: mode %v filled %v", b.mode, b.filled)
+	}
+
+	// 4. A normal (never-restarted) Startup that already has a phase-0 sample
+	// (e.g. from an earlier short burst or Careful Resume) keeps standard
+	// overrun() behavior and stops at 9e6 on 60% loss.
+	c := newBBR(pkt)
+	c.fateOf(0, 33000, 33000) // pre-existing 50% phase-0 sample (fateRuns == 1, probeLoss == false)
+	if c.fateRuns != 1 {
+		t.Fatalf("expected fateRuns == 1, got %d", c.fateRuns)
+	}
+	cNow, cDel := time.Unix(1_700_000_000, 0), uint64(0)
+	rounds(c, &cNow, &cDel, 1, 10e6, 0)
+	rounds(c, &cNow, &cDel, 1, 20e6, 0)
+	rounds(c, &cNow, &cDel, 1, 40e6, 60)
+	rounds(c, &cNow, &cDel, 3, 9e6, 60)
+	if !c.filled || !near(c.bw.get(), 9e6) {
+		t.Fatalf("non-restarted startup with prior phase-0 sample did not overrun at 9e6: filled %v est %.3g", c.filled, c.bw.get())
+	}
+}
+
+// When startup overruns a limiter, packets sent below the delivered rate in
+// drain experience near-zero loss, so drain samples phase 0 and enters ProbeBW
+// without resuming startup.
+func TestColdStartOverALimiterDoesNotResumeStartup(t *testing.T) {
+	const (
+		pkt  = 1200
+		rtt  = 100 * time.Millisecond
+		rate = 125e3 // 1 Mbit/s small-BDP limiter
+	)
+	b := newBBR(pkt)
+	now, delivered := time.Unix(1_700_000_000, 0), uint64(0)
+	// Startup overruns the 1 Mbit/s limiter with >50% loss -> enters drain.
+	for r := 0; r < 6 && b.mode == bbrStartup; r++ {
+		rounds(b, &now, &delivered, 1, rate, 60)
+	}
+	if b.mode != bbrDrain || b.fateRuns != 0 {
+		t.Fatalf("startup over limiter did not enter drain blind: mode %v fateRuns %d", b.mode, b.fateRuns)
+	}
+	// Drain below the limiter's rate sees 0% loss: holds at 0.75 until
+	// lossRoundPackets fold into fateRuns == 1, then enters ProbeBW, never Startup.
+	sawHold := false
+	for i := 0; i < 64 && b.mode == bbrDrain; i++ {
+		b.onePacket(0, pkt, false)
+		prior := delivered
+		delivered += pkt
+		now = now.Add(15 * time.Millisecond)
+		b.onAck(now, delivered, rateSample{rate: rate * 0.75, priorDelivered: prior, rtt: rtt}, b.bdp()/2)
+		if b.mode == bbrDrain && b.pacingGain == 0.75 {
+			sawHold = true
+		}
+		if b.mode == bbrStartup {
+			t.Fatalf("falsely resumed startup over a 0%%-loss limiter after %d drain packets", i+1)
+		}
+	}
+	if !sawHold || b.fateRuns != 1 || b.mode != bbrProbeBW || !b.filled || b.lossFactor() != 1 {
+		t.Fatalf("after draining over a limiter: sawHold %v fateRuns %d mode %v filled %v lossFactor %.2f",
+			sawHold, b.fateRuns, b.mode, b.filled, b.lossFactor())
+	}
+}

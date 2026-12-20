@@ -53,6 +53,7 @@ type bbr struct {
 	fateRuns   int          // samples of the draining loss folded in
 	cruiseRuns int          // and of the cruising loss
 	congested  bool         // loss rose with the rate when last folded
+	probeLoss  bool         // drain is waiting for its first phase-0 sample to tell random loss from a limiter
 
 	// The knee (judgeCycle, below): the rate past which what is sent more is
 	// not delivered more, on a path that has one.
@@ -154,6 +155,7 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 	if rs.rtt > 0 && (b.roundMinRTT == 0 || rs.rtt < b.roundMinRTT) {
 		b.roundMinRTT = rs.rtt
 	}
+	var roundLoss float64
 	if rs.priorDelivered >= b.nextRoundAt {
 		b.round++
 		b.nextRoundAt = delivered
@@ -161,11 +163,15 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 		b.checkStartupQueue()
 		b.roundMinRTT = 0
 		f := b.roundFate
+		if f.delivered+f.lost >= float64(minCwndPackets*b.mss) {
+			roundLoss = f.lost / (f.delivered + f.lost)
+		}
 		b.prevRound, b.lastRound = b.lastRound, 0
 		if d := now.Sub(b.roundAt); !b.roundAt.IsZero() && d > 0 {
 			b.lastRound = f.delivered / d.Seconds()
 		}
-		if f.delivered+f.lost >= float64(lossRoundPackets*b.mss) && f.lost > f.delivered {
+		if f.delivered+f.lost >= float64(lossRoundPackets*b.mss) && f.lost > f.delivered &&
+			(!b.probeLoss || b.congested || roundLoss > b.lossDown+max(0.05, (1-b.lossDown)/4)) {
 			b.lossRounds++
 		} else {
 			b.lossRounds = 0 // a round that says too little says nothing, of the rounds before it either
@@ -203,6 +209,7 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 	case bbrStartup:
 		if b.filled {
 			b.mode, b.pacingGain, b.cwndGain = bbrDrain, 1/bbrHighGain, bbrHighGain
+			b.probeLoss = b.fateRuns == 0 && b.inflatedRound < startupQueueRounds && b.ceiling == 0 && roundLoss >= 0.45
 		}
 	case bbrDrain:
 		// What is in flight is counted as sent, the path's worth as
@@ -210,7 +217,18 @@ func (b *bbr) onAck(now time.Time, delivered uint64, rs rateSample, inflight int
 		// the queue has gone. Unscaled, past two thirds lost the sender
 		// never came down to it and stayed in drain while its estimate fell.
 		if float64(inflight) <= float64(b.bdp())*b.lossFactor() {
-			b.enterProbeBW(now)
+			if b.probeLoss && b.fateRuns == 0 {
+				b.pacingGain = 0.75
+			} else if b.probeLoss && !b.congested && b.lossDown < 1 && bbrHighGain*(1-b.lossDown) < 1.75 {
+				// Keep probeLoss set through the resumed Startup so only this
+				// single resumed Startup scales overrun() against lossDown;
+				// the next Startup->Drain transition clears it (fateRuns > 0).
+				b.filled, b.fullBw, b.fullBwRounds, b.lossRounds, b.inflatedRound = false, 0, 0, 0, 0
+				b.prevRound, b.lastRound, b.roundFate = 0, 0, phaseFate{}
+				b.enterStartup()
+			} else {
+				b.enterProbeBW(now)
+			}
 		}
 	case bbrProbeBW:
 		b.advanceCycle(now, inflight)
@@ -318,7 +336,11 @@ func (b *bbr) fateOf(phase uint8, delivered, lost float64) {
 // how the ceiling is found.)
 func (b *bbr) foldFate() {
 	const minBytes = 64 << 10
-	if d := b.fate[0]; d.delivered+d.lost >= minBytes {
+	minDown := float64(minBytes)
+	if b.probeLoss && b.fateRuns == 0 {
+		minDown = min(minDown, max(float64(lossRoundPackets*b.mss), float64(b.bdp())/2))
+	}
+	if d := b.fate[0]; d.delivered+d.lost >= minDown {
 		ld := d.lost / (d.delivered + d.lost)
 		if b.fateRuns == 0 {
 			b.lossDown = ld
@@ -573,6 +595,7 @@ func (b *bbr) checkFullPipe(rs rateSample) {
 
 func (b *bbr) enterProbeBW(now time.Time) {
 	b.mode, b.cwndGain = bbrProbeBW, 2
+	b.probeLoss = false
 	b.cycleIdx = 2 + b.rng.Intn(6) // start anywhere but the probe and the drain after it
 	b.beginCycle(false)
 	b.pacingGain = probeBWGains[b.cycleIdx]
