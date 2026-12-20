@@ -1144,3 +1144,112 @@ func TestTheLastWatermarkArrivesThoughItsPacketIsLost(t *testing.T) {
 	h.trip(nil, nil)
 	h.clean("after the ping")
 }
+
+// A later stripe whose packets all arrived directly while an earlier hole holds
+// back t.next is reported by count (whole=false, packets=k) rather than as
+// whole. Whether the stripe was already closed or closes afterward with no more
+// packets, settling it via stripeDone must acknowledge its stream frames so
+// unacked bytes and FIN do not leak. An abandoned incomplete datagram-only
+// stripe (got < k) must not falsely mark lost members as arrived.
+func TestStripeSettledByCountAcksFrames(t *testing.T) {
+	for _, closeFirst := range []bool{true, false} {
+		name := "closed_before_count"
+		if !closeFirst {
+			name = "closed_after_count"
+		}
+		t.Run(name, func(t *testing.T) {
+			h := newHand(t, false)
+			s, err := h.a.Open("x:1")
+			if err != nil {
+				t.Fatal(err)
+			}
+			// Send PN 1 (OPEN), lose it, and close stripe 1 so it stays a hole.
+			h.turn(h.a)
+			h.wait(stripeQuiet)
+			h.turn(h.a)
+			h.ab = nil // PN 1 lost
+
+			// Send data + FIN in stripe 2.
+			data := randomBytes(2400)
+			if _, err := s.Write(data); err != nil {
+				t.Fatal(err)
+			}
+			_ = s.CloseWrite()
+			h.turn(h.a)
+			if len(h.a.stripes) != 2 {
+				t.Fatalf("expected 2 stripes, got %d", len(h.a.stripes))
+			}
+			s2 := h.a.stripes[1]
+			if closeFirst {
+				h.wait(stripeQuiet)
+				h.turn(h.a)
+			}
+			// Deliver all of stripe 2 to b; PN 1 is still missing so t.next == 1
+			// and b reports stripe 2 with whole=false, packets=k.
+			h.wait(20 * time.Millisecond)
+			h.deliver(h.b, nil)
+			h.wait(100 * time.Millisecond) // past settle latency so settled > stripe 2
+			h.turn(h.b)
+			h.wait(20 * time.Millisecond)
+			h.deliver(h.a, nil)
+			if !closeFirst {
+				// Drive stripesReview before quietTimer fires so the TALLY is
+				// applied while stripe 2 is still open (got == k, fly == 0).
+				h.a.stripesReview(h.now)
+				if s2.closed || s2.done || s2.got != s2.k || s2.fly != 0 {
+					t.Fatalf("expected open stripe 2 with got==k, fly==0: closed=%v done=%v got=%d/%d fly=%d",
+						s2.closed, s2.done, s2.got, s2.k, s2.fly)
+				}
+			}
+			// For closeFirst this settles the already-closed stripe 2; otherwise
+			// quietTimer closes stripe 2 with no additional packets and settles it.
+			h.turn(h.a)
+			if !s2.done {
+				t.Fatal("stripe 2 did not settle via stripeDone")
+			}
+
+			s.mu.Lock()
+			unacked, finAcked := s.unacked, s.finAcked
+			s.mu.Unlock()
+			if unacked != 0 || !finAcked {
+				t.Fatalf("after stripe 2 settled by count: unacked=%d finAcked=%v (want 0, true)", unacked, finAcked)
+			}
+
+			// Recover stripe 1 (OPEN) and finish both ends to confirm the stream is reaped.
+			for i := 0; i < 4; i++ {
+				h.wait(50 * time.Millisecond)
+				h.trip(nil, nil)
+			}
+			peer := h.peer()
+			if got := taken(peer); string(got) != string(data) {
+				t.Fatalf("peer got %d of %d bytes", len(got), len(data))
+			}
+			_ = peer.Close()
+			_ = s.Close()
+			for i := 0; i < 4; i++ {
+				h.wait(50 * time.Millisecond)
+				h.trip(nil, nil)
+				h.a.reap()
+				h.b.reap()
+			}
+			h.a.mu.Lock()
+			left := len(h.a.streams)
+			h.a.mu.Unlock()
+			if left != 0 {
+				t.Fatalf("sender still retains %d streams after close", left)
+			}
+		})
+	}
+
+	t.Run("incomplete_datagram_stripe", func(t *testing.T) {
+		h := newHand(t, false)
+		p0 := &sentPacket{pn: 1}
+		p1 := &sentPacket{pn: 2}
+		st := &stripe{first: 1, k: 2, must: 0, closed: true, got: 1, fly: 0, members: []*sentPacket{p0, p1}}
+		h.a.live = 1
+		h.a.stripeDone(st)
+		if p0.in || p1.in {
+			t.Fatalf("incomplete datagram stripe marked lost member arrived: p0.in=%v p1.in=%v", p0.in, p1.in)
+		}
+	})
+}

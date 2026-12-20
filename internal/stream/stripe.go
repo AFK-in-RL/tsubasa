@@ -632,6 +632,9 @@ func (c *Conn) stripeDone(s *stripe) {
 	c.live--
 	s.aim, s.poke = 0, 0
 	for _, p := range s.members {
+		if s.got == s.k {
+			c.memberIn(p)
+		}
 		p.b = nil
 	}
 	s.members, s.reps, s.block = nil, nil, nil
