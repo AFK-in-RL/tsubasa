@@ -1032,19 +1032,20 @@ func solveWide(have [][]byte, picked []repairRow, rows, a [][]byte, e int) [][]b
 	}
 	if rest {
 		var arrived [][]byte
-		cs := make([][]byte, m)
 		for i, p := range have {
 			if l := len(p); l == 0 || l <= e-symLenHdr && slices.Contains(lens, l) {
 				continue
 			}
-			arrived = append(arrived, p)
-			for j := range cs {
-				cs[j] = append(cs[j], rows[j][i])
+			// sumBy is done with the full rows. Compact them in place:
+			// len(arrived) never exceeds i, so no unread entry is overwritten.
+			for _, row := range rows {
+				row[len(arrived)] = row[i]
 			}
+			arrived = append(arrived, p)
 		}
 		pad := scratch(len(arrived) * wide(e))
 		defer pad.release()
-		addSum(rhs, layOut(pad.b, arrived, e), cs)
+		addSum(rhs, layOut(pad.b, arrived, e), rows)
 	}
 	inv := invert(a)
 	if inv == nil {
