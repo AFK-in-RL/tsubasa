@@ -898,36 +898,20 @@ func (rg *retiredGen) take(idx int) bool {
 	return true
 }
 
-// invert returns the inverse of the square matrix a over GF(256), or nil
-// where it has none. a is left as it was.
-func invert(a [][]byte) [][]byte {
-	m := len(a)
-	w := make([][]byte, m) // a, and the identity beside it
-	for i := range w {
-		w[i] = make([]byte, 2*m)
-		copy(w[i], a[i])
-		w[i][m+i] = 1
-	}
-	for col := 0; col < m; col++ {
-		sel := col
-		for sel < m && w[sel][col] == 0 {
-			sel++
-		}
-		if sel == m {
-			return nil
-		}
-		w[col], w[sel] = w[sel], w[col]
-		scale(w[col], ginv(w[col][col]))
-		for i := range w {
-			if f := w[i][col]; i != col && f != 0 {
-				addMul(w[i], w[col], f)
+// inverse finishes the row operations started when the independent repairs
+// were picked. basis has unit pivots at lead; ops is the same operations
+// applied to the identity so far. Put the result in missing-column order.
+func inverse(basis, ops [][]byte, lead []int) [][]byte {
+	inv := make([][]byte, len(lead))
+	for i := len(lead) - 1; i >= 0; i-- {
+		for j := i + 1; j < len(lead); j++ {
+			if v := basis[i][lead[j]]; v != 0 {
+				addMul(ops[i], ops[j], v)
 			}
 		}
+		inv[lead[i]] = ops[i]
 	}
-	for i := range w {
-		w[i] = w[i][m:]
-	}
-	return w
+	return inv
 }
 
 // rebuild returns the sources missing from have (nil where missing), by
@@ -948,9 +932,10 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 	picked := make([]repairRow, 0, m)
 	each := make([][]byte, 3*m)
 	rows := each[:0:m]             // their coefficients
-	a := each[m : m : 2*m]         // the same at the missing columns
-	basis := each[2*m : 2*m : 3*m] // the same, reduced to echelon form, to tell the independent ones
+	a := each[m : m : 2*m]         // row operations for solveWide, missing columns for solveEach
+	basis := each[2*m : 2*m : 3*m] // missing columns in echelon form
 	lead := make([]int, 0, m)
+	wideSolve := best != nil && best.group > 0
 	k := len(have)
 	room := make([]byte, m*(k+2*m))
 	for _, rp := range reps {
@@ -960,12 +945,22 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 		c, row, red := room[:k:k], room[k:k+m:k+m], room[k+m:k+2*m:k+2*m] // the next repair's, if this one is not picked
 		fillCoeffs(c, rp.seed, rp.mixed)
 		for t, i := range missing {
-			row[t] = c[i]
+			red[t] = c[i]
 		}
-		copy(red, row)
+		if wideSolve {
+			// Start with a row of the identity. A rejected repair reuses this slot.
+			clear(row)
+			row[len(basis)] = 1
+		} else {
+			copy(row, red)
+		}
 		for j, br := range basis {
 			if f := red[lead[j]]; f != 0 {
 				addMul(red, br, f)
+				if wideSolve {
+					// Row j has no terms beyond its own repair.
+					addMul(row[:j+1], a[j][:j+1], f)
+				}
 			}
 		}
 		col := -1
@@ -978,7 +973,11 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 		if col < 0 {
 			continue // dependent on those picked
 		}
-		scale(red, ginv(red[col]))
+		inv := ginv(red[col])
+		scale(red, inv)
+		if wideSolve {
+			scale(row[:len(basis)+1], inv)
+		}
 		basis, lead = append(basis, red), append(lead, col)
 		picked, rows, a = append(picked, rp), append(rows, c), append(a, row)
 		room = room[k+2*m:]
@@ -990,8 +989,8 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 		return nil
 	}
 	var b [][]byte
-	if k := best; k != nil && k.group > 0 {
-		b = solveWide(have, picked, rows, a, e)
+	if wideSolve {
+		b = solveWide(have, picked, rows, inverse(basis, a, lead), e)
 	} else {
 		b = solveEach(have, picked, rows, a, e)
 	}
@@ -1011,13 +1010,12 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 
 // solveWide solves for the missing sources with a kernel that adds many
 // sources at once (rebuild): the arrived sources taken out of every picked
-// repair at once, and the inverse of the missing sources' coefficients a
-// applied to what is left. rows are the repairs' coefficients. It returns the
-// missing symbols in the order of a's columns, or nil.
+// repair at once, and inv applied to what is left. rows are the repairs'
+// coefficients. It returns the missing symbols in missing-column order.
 //
 // The sources of the lengths the kernel is given (lengths) are taken out
 // where they are, a length at a time; any others are laid out first.
-func solveWide(have [][]byte, picked []repairRow, rows, a [][]byte, e int) [][]byte {
+func solveWide(have [][]byte, picked []repairRow, rows, inv [][]byte, e int) [][]byte {
 	m := len(picked)
 	rhs := make([][]byte, m)
 	left := scratch(m * wide(e))
@@ -1045,10 +1043,6 @@ func solveWide(have [][]byte, picked []repairRow, rows, a [][]byte, e int) [][]b
 		pad := scratch(len(arrived) * wide(e))
 		defer pad.release()
 		addSum(rhs, layOut(pad.b, arrived, e), cs)
-	}
-	inv := invert(a)
-	if inv == nil {
-		return nil // cannot happen: the rows were picked independent
 	}
 	b := make([][]byte, m)
 	out := wideBuf(m * wide(e))
