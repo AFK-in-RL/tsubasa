@@ -1060,15 +1060,19 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 	for i, r := range set.repairs {
 		reps[i] = fec.Repair{Seed: r.seed, Coded: r.coded}
 	}
-	got := fec.Rebuild(halves, reps, set.e)
-	if got == nil {
-		return // the repairs so far were not all independent: the next may complete them
-	}
-	var rebuilt [][]byte
-	for i, b := range have {
-		if b == nil {
-			rebuilt = append(rebuilt, append(append([]byte(nil), got[2*i]...), got[2*i+1]...))
+	rebuilt := make([][]byte, 0, missing)
+	var firstHalf []byte
+	ok := fec.Rebuild(halves, reps, set.e, func(idx int, sym []byte) {
+		if idx%2 == 0 {
+			firstHalf = make([]byte, len(sym), 2*len(sym))
+			copy(firstHalf, sym)
+		} else {
+			rebuilt = append(rebuilt, append(firstHalf, sym...))
+			firstHalf = nil
 		}
+	})
+	if !ok {
+		return // the repairs so far were not all independent: the next may complete them
 	}
 	c.repairsOver += uint64(len(set.repairs) - 2*missing)
 	c.setWhole(set)
