@@ -26,10 +26,11 @@ type tunDevice interface {
 // here too (the kernel routes/NATs them out), and the session registers its
 // inner IP the first time it sends, so replies find their way home.
 type tunHub struct {
-	dev  tunDevice
-	mu   sync.RWMutex
-	byIP map[netip.Addr]hubRoute // inner client IP -> owning session + its deliver fn
-	kept eventLog                // packets of one client for another that were dropped
+	dev    tunDevice
+	mu     sync.RWMutex
+	byIP   map[netip.Addr]hubRoute // inner client IP -> owning session + its deliver fn
+	ownIPs map[netip.Addr]struct{} // server's own TUN IPs that clients may never claim
+	kept   eventLog                // packets of one client for another that were dropped
 }
 
 // hubRoute is a reply route plus the opaque token of the session that owns it, so
@@ -41,12 +42,26 @@ type hubRoute struct {
 }
 
 func newTunHub(dev tunDevice) *tunHub {
-	return &tunHub{dev: dev, byIP: make(map[netip.Addr]hubRoute)}
+	return &tunHub{dev: dev, byIP: make(map[netip.Addr]hubRoute), ownIPs: make(map[netip.Addr]struct{})}
+}
+
+func (h *tunHub) setOwnIPs(ips []netip.Addr) {
+	h.mu.Lock()
+	for _, ip := range ips {
+		ip = ip.Unmap()
+		if ip.IsValid() {
+			h.ownIPs[ip] = struct{}{}
+		}
+	}
+	h.mu.Unlock()
 }
 
 func (h *tunHub) register(ip netip.Addr, owner any, deliver func([]byte)) {
+	ip = ip.Unmap()
 	h.mu.Lock()
-	h.byIP[ip] = hubRoute{owner: owner, deliver: deliver}
+	if _, own := h.ownIPs[ip]; !own {
+		h.byIP[ip] = hubRoute{owner: owner, deliver: deliver}
+	}
 	h.mu.Unlock()
 }
 
@@ -94,18 +109,20 @@ func (h *tunHub) reclaim(ip netip.Addr, owner any, deliver func([]byte)) {
 // client holds never reaches the device: with reach it is handed to that
 // client, and without it is dropped. Everything else goes to the device.
 func (h *tunHub) fromClient(owner any, pkt []byte, reach bool, logf func(string, ...any)) error {
-	if _, dst, ok := innerIPs(pkt); ok {
-		h.mu.RLock()
-		r := h.byIP[dst]
-		h.mu.RUnlock()
-		if r.deliver != nil && r.owner != owner {
-			if reach {
-				r.deliver(append([]byte(nil), pkt...))
-			} else if n, due := h.kept.count(time.Now()); due {
-				logf("dropped %d packet(s) of one client for another, the latest for %v: -client-to-client lets them through", n, dst)
-			}
-			return nil
+	_, dst, ok := innerIPs(pkt)
+	if !ok {
+		return nil // drop malformed or trailing-byte packets before they reach the TUN
+	}
+	h.mu.RLock()
+	r := h.byIP[dst]
+	h.mu.RUnlock()
+	if r.deliver != nil && r.owner != owner {
+		if reach {
+			r.deliver(append([]byte(nil), pkt...))
+		} else if n, due := h.kept.count(time.Now()); due {
+			logf("dropped %d packet(s) of one client for another, the latest for %v: -client-to-client lets them through", n, dst)
 		}
+		return nil
 	}
 	return h.writeToDevice(pkt)
 }
@@ -180,8 +197,12 @@ func innerIPs(pkt []byte) (src, dst netip.Addr, ok bool) {
 		if ihl < 20 || ihl > len(pkt) || total < ihl || total != len(pkt) {
 			return netip.Addr{}, netip.Addr{}, false
 		}
-		return netip.AddrFrom4([4]byte{pkt[12], pkt[13], pkt[14], pkt[15]}),
-			netip.AddrFrom4([4]byte{pkt[16], pkt[17], pkt[18], pkt[19]}), true
+		src = netip.AddrFrom4([4]byte{pkt[12], pkt[13], pkt[14], pkt[15]})
+		dst = netip.AddrFrom4([4]byte{pkt[16], pkt[17], pkt[18], pkt[19]})
+		if src.IsMulticast() || src == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+			return netip.Addr{}, netip.Addr{}, false
+		}
+		return src, dst, true
 	case 6:
 		if len(pkt) < 40 {
 			return netip.Addr{}, netip.Addr{}, false
@@ -193,7 +214,11 @@ func innerIPs(pkt []byte) (src, dst netip.Addr, ok bool) {
 		var s, d [16]byte
 		copy(s[:], pkt[8:24])
 		copy(d[:], pkt[24:40])
-		return netip.AddrFrom16(s), netip.AddrFrom16(d), true
+		src, dst = netip.AddrFrom16(s), netip.AddrFrom16(d)
+		if src.Is4In6() || dst.Is4In6() || src.IsMulticast() {
+			return netip.Addr{}, netip.Addr{}, false
+		}
+		return src, dst, true
 	}
 	return netip.Addr{}, netip.Addr{}, false
 }
@@ -306,6 +331,7 @@ func (s *Server) deliverTo(ss *serverSession) func([]byte) {
 // newMultiTunServerHub builds a multi-client UDP server bound to an existing hub
 // whose reader is driven externally (the dual UDP+TCP orchestrator).
 func newMultiTunServerHub(conn packetWire, hub *tunHub, cfg Config) *Server {
+	hub.setOwnIPs(cfg.OwnIPs)
 	s := NewServer(conn, nil, cfg)
 	s.hub = hub
 	s.hubExternal = true

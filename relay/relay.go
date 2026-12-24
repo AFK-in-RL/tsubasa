@@ -165,6 +165,9 @@ type Config struct {
 	// each stream that is written faster than the path carries. 0 is the
 	// stream layer's own (8 MB).
 	StreamSendBuffer int
+	// OwnIPs are the server's own TUN interface addresses, protected against
+	// client takeover in multi-client hub mode.
+	OwnIPs []netip.Addr
 }
 
 // reorderDepth is how many sequence numbers past the packet it waits for the

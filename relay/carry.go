@@ -407,7 +407,7 @@ func alsoCarried(ctx context.Context, hub *tunHub, cfg Config) {
 		return
 	}
 	hop := cfg
-	hop.PSK, hop.Peers, hop.Streams, hop.Transport = cfg.Carried.PSK, nil, false, "udp"
+	hop.PSK, hop.Peers, hop.Users, hop.Streams, hop.Transport = cfg.Carried.PSK, nil, nil, false, "udp"
 	carrier, wire := NewCarrier(cfg.Carried.Conn, hop)
 	inner := carriedConfig(cfg)
 	inner.MaxWire, _ = CarriedSizes(cfg.MaxWire)

@@ -273,11 +273,10 @@ func (k *keyring) admit(cfg Config, key *serverKey, pkt []byte) bool {
 		return true
 	}
 	src, _, ok := innerIPs(pkt)
-	if ok {
-		ok = k.mayHold(key, src)
-	} else {
-		ok = key.allowed == nil // a bound peer sends only what can be checked
+	if !ok {
+		return false
 	}
+	ok = k.mayHold(key, src)
 	// What a TUN says unprompted from its link-local address is not an attempt on
 	// anyone's address: drop it without a word.
 	if !ok && src.IsValid() && !src.IsLinkLocalUnicast() && !src.IsUnspecified() {
@@ -294,6 +293,10 @@ func (k *keyring) mayHold(key *serverKey, a netip.Addr) bool {
 	if key != nil && key.streams {
 		return false
 	}
+	if !a.IsValid() || a.Is4In6() || a.IsMulticast() || a == netip.AddrFrom4([4]byte{255, 255, 255, 255}) {
+		return false
+	}
+	a = a.Unmap()
 	if k == nil {
 		return true
 	}

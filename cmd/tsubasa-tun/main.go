@@ -313,6 +313,13 @@ func main() {
 		if w := relay.ObfsWarning(*obfsOn || *look != "", *listen); w != "" {
 			log.Printf("tsubasa-tun: %s", w)
 		}
+		if v4, v6, err := netcfg.TunAddrs(*tunAddr); err == nil {
+			for _, p := range []netip.Prefix{v4, v6} {
+				if p.IsValid() {
+					cfg.OwnIPs = append(cfg.OwnIPs, p.Addr())
+				}
+			}
+		}
 		if *carryListen != "" {
 			last, err := relay.ListenPorts(*carryListen, false)
 			if err != nil {
