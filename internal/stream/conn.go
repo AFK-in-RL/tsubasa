@@ -25,6 +25,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"math"
 	"slices"
 	"strings"
 	"sync"
@@ -805,7 +806,7 @@ func (c *Conn) run() {
 func (c *Conn) onPacket(p []byte, now time.Time) (kept bool) {
 	var room [inlineFrames]frame
 	pn, below, frames, err := parsePacketInto(p, room[:])
-	if err != nil || below > pn {
+	if err != nil || below > pn || pn >= 1<<62 {
 		return false
 	}
 	c.lastRecv = now
@@ -943,6 +944,12 @@ func (c *Conn) onFrames(frames []frame, now time.Time) {
 				c.ackDelay = min(time.Duration(f.off)*time.Microsecond, c.cfg.MaxAckDelay)
 			}
 		case fStream:
+			if uint64(len(f.data)) > math.MaxUint64-f.off {
+				if s := c.stream(f.id); s != nil {
+					c.resetStream(s, 2)
+				}
+				break
+			}
 			if s := c.peerStream(f.id); s != nil {
 				c.onStreamData(s, f.off, f.data, f.fin)
 			} else {
@@ -1041,6 +1048,10 @@ func (c *Conn) peerStream(id uint64) *Stream {
 }
 
 func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
+	if uint64(len(data)) > math.MaxUint64-off {
+		c.resetStream(s, 2)
+		return
+	}
 	end := off + uint64(len(data))
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1056,14 +1067,23 @@ func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
 	}
 	// A peer that has not heard this end's windows takes them for the usual
 	// ones: what it sends by that is taken, not held against it.
-	if end > s.recvMax+max(defaultStreamWindow, c.cfg.StreamWindow)-c.cfg.StreamWindow {
+	streamGrace := max(defaultStreamWindow, c.cfg.StreamWindow) - c.cfg.StreamWindow
+	if end > s.recvMax+streamGrace {
 		s.mu.Unlock()
 		c.resetStream(s, 2) // the peer ignored flow control
 		s.mu.Lock()
 		return
 	}
+	connGrace := max(defaultConnWindow, c.cfg.ConnWindow) - c.cfg.ConnWindow
 	if end > s.recvHigh {
-		c.connRecvd += end - s.recvHigh
+		delta := end - s.recvHigh
+		if delta > math.MaxUint64-c.connRecvd || c.connRecvd+delta > c.connRecvMax+connGrace {
+			s.mu.Unlock()
+			c.resetStream(s, 2) // the peer ignored connection-level flow control
+			s.mu.Lock()
+			return
+		}
+		c.connRecvd += delta
 		s.recvHigh = end
 	}
 	if s.readClosed && end > s.recvNext && len(data) > 0 {

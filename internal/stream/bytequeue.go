@@ -92,7 +92,7 @@ func (q *byteQueue) discard(n int) {
 		q.chunks[0] = nil
 		q.chunks = q.chunks[1:]
 	}
-	if q.n == 0 && len(q.chunks) > 0 && q.head == len(*q.chunks[0]) {
+	if q.n == 0 {
 		q.reset()
 	}
 }

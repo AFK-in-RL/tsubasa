@@ -978,7 +978,7 @@ func (c *Conn) onRepair(f *frame, now time.Time) {
 	if first != 0 && first < c.store.base {
 		c.repairsLate++ // below the watermark: its stripe was whole long since
 	}
-	if k < 1 || k > stripeMax || span >= maxStripeSpan || uint64(k) > span+1 || len(f.data) == 0 || first < c.store.base || first == 0 {
+	if k < 1 || k > stripeMax || span >= maxStripeSpan || uint64(k) > span+1 || len(f.data) == 0 || first < c.store.base || first == 0 || first > math.MaxUint64-span {
 		return
 	}
 	// A stripe begun below next was heard of when its first packet came: if
@@ -1004,7 +1004,8 @@ func (c *Conn) onRepair(f *frame, now time.Time) {
 func (c *Conn) gather(set *recvSet) (have [][]byte, missing int) {
 	have = make([][]byte, set.k)
 	missing = set.k
-	for pn := set.first; pn <= set.first+set.span; pn++ {
+	for i := uint64(0); i <= set.span; i++ {
+		pn := set.first + i
 		if sl := c.store.slot(pn); sl != nil && sl.got && sl.first == set.first && sl.index < set.k && have[sl.index] == nil {
 			if sl.b == nil {
 				return nil, -1 // here, and not kept: nothing can be rebuilt with it
@@ -1079,7 +1080,8 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 
 // setWhole lets go of a set that is whole and reports it.
 func (c *Conn) setWhole(set *recvSet) {
-	for pn := set.first; pn <= set.first+set.span; pn++ {
+	for i := uint64(0); i <= set.span; i++ {
+		pn := set.first + i
 		if sl := c.store.slot(pn); sl != nil && sl.first == set.first {
 			c.store.free(sl, &c.spare)
 		}
