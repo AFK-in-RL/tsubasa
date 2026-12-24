@@ -8,6 +8,8 @@ import (
 	"crypto/cipher"
 	"fmt"
 	"math/rand/v2"
+	"os"
+	"regexp"
 	"strconv"
 	"testing"
 )
@@ -155,6 +157,29 @@ func testOverlapIsRefused(t *testing.T) {
 }
 
 func TestCTR(t *testing.T) { widths(t, testCTR) }
+
+// TestCTRTableCoversAVX512Tail verifies that the generated ctrs<> table in
+// vaes_amd64.s has enough 16-byte counter blocks for the 4-block AVX-512 tail
+// at n in [1985, 2016] (124..128 blocks + up to 4 blocks in the final ZMM load).
+func TestCTRTableCoversAVX512Tail(t *testing.T) {
+	raw, err := os.ReadFile("vaes_amd64.s")
+	if err != nil {
+		t.Fatalf("read vaes_amd64.s: %v", err)
+	}
+	re := regexp.MustCompile(`GLOBL\s+ctrs<>\(SB\),\s*[^,]+,\s*\$(\d+)`)
+	m := re.FindSubmatch(raw)
+	if m == nil {
+		t.Fatal("ctrs<> declaration not found in vaes_amd64.s")
+	}
+	got, err := strconv.Atoi(string(m[1]))
+	if err != nil {
+		t.Fatalf("parse ctrs<> size: %v", err)
+	}
+	const want = 132 * 16
+	if got < want {
+		t.Fatalf("ctrs<> size is %d bytes (%d blocks), want at least %d bytes (%d blocks) for AVX-512 tail", got, got/16, want, want/16)
+	}
+}
 
 func testCTR(t *testing.T) {
 	r := rand.New(rand.NewPCG(4, 4))

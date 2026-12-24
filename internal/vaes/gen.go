@@ -46,7 +46,7 @@ func main() {
 	data("poly", 1, 0xc200000000000000, 1, 0xc200000000000000)
 	data("ones", 0, 0, 0, 0, ^uint64(0), ^uint64(0), ^uint64(0), ^uint64(0))
 	var n []uint64
-	for i := range uint64(128) {
+	for i := range uint64(132) {
 		n = append(n, 0, i<<56)
 	}
 	data("ctrs", n...)
