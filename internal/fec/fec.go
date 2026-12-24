@@ -947,20 +947,14 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 		for t, i := range missing {
 			red[t] = c[i]
 		}
-		if wideSolve {
-			// Start with a row of the identity. A rejected repair reuses this slot.
-			clear(row)
-			row[len(basis)] = 1
-		} else {
-			copy(row, red)
-		}
+		// Start with a row of the identity. A rejected repair reuses this slot.
+		clear(row)
+		row[len(basis)] = 1
 		for j, br := range basis {
 			if f := red[lead[j]]; f != 0 {
 				addMul(red, br, f)
-				if wideSolve {
-					// Row j has no terms beyond its own repair.
-					addMul(row[:j+1], a[j][:j+1], f)
-				}
+				// Row j has no terms beyond its own repair.
+				addMul(row[:j+1], a[j][:j+1], f)
 			}
 		}
 		col := -1
@@ -975,9 +969,7 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 		}
 		inv := ginv(red[col])
 		scale(red, inv)
-		if wideSolve {
-			scale(row[:len(basis)+1], inv)
-		}
+		scale(row[:len(basis)+1], inv)
 		basis, lead = append(basis, red), append(lead, col)
 		picked, rows, a = append(picked, rp), append(rows, c), append(a, row)
 		room = room[k+2*m:]
@@ -988,11 +980,12 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 	if len(picked) < m {
 		return nil
 	}
+	inv := inverse(basis, a, lead)
 	var b [][]byte
 	if wideSolve {
-		b = solveWide(have, picked, rows, inverse(basis, a, lead), e)
+		b = solveWide(have, picked, rows, inv, e)
 	} else {
-		b = solveEach(have, picked, rows, a, e)
+		b = solveEach(have, picked, rows, inv, e)
 	}
 	if b == nil {
 		return nil
@@ -1084,42 +1077,42 @@ func lengths(src [][]byte, e int) (lens []int, rest bool) {
 }
 
 // solveEach is solveWide a source at a time, with the arrived sources where
-// they are: each repair with each of them taken out, then elimination.
-func solveEach(have [][]byte, picked []repairRow, rows, a [][]byte, e int) [][]byte {
+// they are: each repair with each of them taken out into a pooled scratch
+// buffer, then multiplied by the already-computed m×m inverse matrix.
+func solveEach(have [][]byte, picked []repairRow, rows, inv [][]byte, e int) [][]byte {
 	m := len(picked)
-	b := make([][]byte, m)
+	rhs := make([][]byte, m)
+	left := scratch(m * e)
+	defer left.release()
 	var hdr [symLenHdr]byte
 	for j, rp := range picked {
 		c := rows[j]
-		rhs := append([]byte(nil), rp.coded...)
+		r := left.b[j*e : (j+1)*e : (j+1)*e]
+		copy(r, rp.coded)
 		for i, p := range have {
 			f := c[i]
 			if p == nil || f == 0 {
 				continue
 			}
 			binary.BigEndian.PutUint16(hdr[:], uint16(len(p)))
-			addMul(rhs[:symLenHdr], hdr[:], f)
+			addMul(r[:symLenHdr], hdr[:], f)
 			if n := min(len(p), e-symLenHdr); n > 0 {
-				addMul(rhs[symLenHdr:symLenHdr+n], p[:n], f)
+				addMul(r[symLenHdr:symLenHdr+n], p[:n], f)
 			}
 		}
-		b[j] = rhs
+		rhs[j] = r
 	}
-	for col := 0; col < m; col++ {
-		sel := col
-		for a[sel][col] == 0 {
-			sel++
-		}
-		a[col], a[sel], b[col], b[sel] = a[sel], a[col], b[sel], b[col]
-		inv := ginv(a[col][col])
-		scale(a[col], inv)
-		scale(b[col], inv)
-		for i := range a {
-			if f := a[i][col]; i != col && f != 0 {
-				addMul(a[i], a[col], f)
-				addMul(b[i], b[col], f)
+	b := make([][]byte, m)
+	out := make([]byte, m*e)
+	for t := range m {
+		dst := out[t*e : (t+1)*e : (t+1)*e]
+		ir := inv[t]
+		for j := range m {
+			if f := ir[j]; f != 0 {
+				addMul(dst, rhs[j], f)
 			}
 		}
+		b[t] = dst
 	}
 	return b
 }
