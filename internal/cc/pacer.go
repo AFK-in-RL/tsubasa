@@ -32,13 +32,16 @@ func (p *Pacer) Held() bool { return p.held }
 // six milliseconds at ten megabytes a second and a whole second at sixty
 // kilobytes, sent at once after any pause that long. It is never less than
 // the datagram in hand: see Pace.
-const burstAllowance = 2 * time.Millisecond
+const (
+	burstAllowance = 2 * time.Millisecond
+	maxAutoBurst   = 1 << 20 // 1 MiB ceiling when NewPacer(0) scales with rate
+)
 
 // NewPacer returns a pacer allowing bursts of burstAllowance at the paced rate,
-// and never more than maxBurst bytes (<=0 -> 64 KiB).
+// and never more than maxBurst bytes (<=0 -> scales up to 1 MiB with rate).
 func NewPacer(maxBurst float64) *Pacer {
 	if maxBurst <= 0 {
-		maxBurst = 64 * 1024
+		maxBurst = maxAutoBurst
 	}
 	return &Pacer{maxBurst: maxBurst, last: time.Now(), now: time.Now, sleep: time.Sleep}
 }

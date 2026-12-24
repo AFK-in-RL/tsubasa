@@ -698,11 +698,19 @@ func (b *Rate) againOnLine(d phaseFate) {
 // estimate it was sent at, and the estimate, the best of the last rounds,
 // follows it down round by round.) A path that delivers nothing has nothing
 // to be made up to.
+// maxRandomLoss caps lossFactor() compensation at 85% (~6.67x) so a transient
+// near-100% loss spike cannot multiply cwnd and pacingRate by 20x-100x.
+const maxRandomLoss = 0.85
+
 func (b *Rate) lossFactor() float64 {
 	if b.fateRuns < 1 || b.congested || b.lossDown >= 1 {
 		return 1
 	}
-	return 1 / (1 - b.lossDown)
+	p := b.lossDown
+	if p > maxRandomLoss {
+		p = maxRandomLoss
+	}
+	return 1 / (1 - p)
 }
 
 func (b *Rate) checkFullPipe(rs rateSample) {

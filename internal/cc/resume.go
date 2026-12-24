@@ -55,6 +55,7 @@ type careful struct {
 	state    crState
 	hint     Resume
 	until    time.Time // the unvalidated round trip ends
+	valAt    time.Time // when validating began, for conservative timeout exit
 	sent     float64   // bytes sent unvalidated
 	fate     phaseFate // what became of them
 	maxRTT   time.Duration
@@ -100,9 +101,45 @@ func (b *Rate) crCheck(now time.Time, waiting int) {
 	case crUnvalidated:
 		if !now.Before(cr.until) {
 			cr.state = crValidating
+			cr.valAt = now
 			b.crJudge() // a short burst is all accounted for by now, and nothing else would judge it
 		}
+	case crValidating:
+		b.crCheckTimeout(now)
 	}
+}
+
+// crCheckTimeout conservatively ends crValidating if unvalidated packets were
+// lost or evicted and accounting cannot reach cr.sent within a bounded window.
+func (b *Rate) crCheckTimeout(now time.Time) {
+	cr := &b.cr
+	if cr.state != crValidating || cr.valAt.IsZero() {
+		return
+	}
+	wait := max(2*b.minRTT, 200*time.Millisecond)
+	if now.Sub(cr.valAt) < wait {
+		return
+	}
+	total := cr.fate.lost + cr.fate.delivered
+	if total <= 0 {
+		if cr.seeded && b.fateRuns == 1 {
+			b.lossDown, b.fateRuns, cr.seeded = 0, 0, false
+		}
+		b.retreat(0)
+		cr.state, cr.outcome = crDone, "retreated: validation timed out"
+		return
+	}
+	loss := cr.fate.lost / total
+	queue := b.minRTT > 0 && cr.maxRTT > time.Duration(float64(b.minRTT)*crQueueRTT)+10*time.Millisecond
+	usual := max(cr.hint.Loss, cr.hint.Seen)
+	if total < cr.sent*0.5 || loss > usual+max(crExcessLoss, usual/2) || queue {
+		b.retreat(crRetreatShare * cr.fate.delivered / max(cr.until.Sub(cr.jumpedAt), b.minRTT).Seconds())
+		cr.outcome = "retreated: validation timed out"
+	} else {
+		b.resumeStartup(cr.hint.Bandwidth)
+		cr.outcome = "validated"
+	}
+	cr.state = crDone
 }
 
 // sendPhase is the bucket a packet sent now is counted in.

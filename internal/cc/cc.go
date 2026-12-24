@@ -53,9 +53,11 @@ type Estimator struct {
 	rttSamples   uint64
 	srtt, rttvar time.Duration
 
-	sum        uint64        // bytes sent on the path to fill it, in all: fillers are not counted
-	ackSum     uint64        // and up to the newest packet a report has named: the rest is on its way
-	lastSentAt time.Duration // when that packet went
+	sum            uint64        // bytes sent on the path to fill it, in all: fillers are not counted
+	ackSum         uint64        // and up to the newest packet a report has named: the rest is on its way
+	totalSentBytes uint64        // all bytes passed to OnSend (including fillers), for Ack validation
+	totalSentPkts  uint64        // all packets passed to OnSend (including fillers), for Ack validation
+	lastSentAt     time.Duration // when that packet went
 	// Sends are taken for held back by the sender -- less to send than
 	// fills the path -- until the receiver's bytes pass this; 0: they are not.
 	limitedUntil uint64
@@ -117,6 +119,7 @@ type sentTag struct {
 	delivered uint64        // the receiver's bytes, as the newest report had them
 	recvAt    time.Duration // and its clock at that report
 	sentAt    time.Duration // when the packet of that report went
+	lastSum   uint64        // highest e.sum that used this tag, for safe ring eviction
 	clocked   bool          // recvAt is known
 	limited   bool          // sent with less to send than fills the path
 	phase     uint8         // the gain it was sent under (Rate.phase)
@@ -175,13 +178,19 @@ type sendInfo struct {
 	sum   uint64        // bytes sent on the path up to this one and with it
 	tag   uint32
 	bytes uint16
+	phase uint8 // stored directly so tag-ring wrap never loses phase/Careful Resume accounting
+	cycle uint8
 	set   bool
 	told  bool // a report has named it: another measures no round trip by it
 }
 
 // sendRing is how many sends are remembered at first: at 1200 bytes a packet, a third
-// of a second at 500 Mbit/s.
-const sendRing = 1 << 14
+// of a second at 500 Mbit/s. maxSendRing/maxTagRing cap growth against abusive peers.
+const (
+	sendRing    = 1 << 14
+	maxSendRing = 1 << 18
+	maxTagRing  = 1 << 18
+)
 
 // New returns an Estimator with 10-second min/max windows.
 func New() *Estimator {
@@ -211,6 +220,22 @@ func NewAt(epoch time.Time) *Estimator {
 	return e
 }
 
+// SeedRTT initializes the estimator's initial SRTT/MinRTT from an already
+// measured handshake RTT so the first flight does not start from InitialRTT.
+func (e *Estimator) SeedRTT(rtt time.Duration) {
+	if rtt <= 0 {
+		return
+	}
+	e.mu.Lock()
+	if e.rttSamples == 0 && e.srtt == 0 {
+		e.srtt, e.rttvar, e.lastRTT = rtt, rtt/2, rtt
+		if e.rate.minRTT == 0 {
+			e.rate.minRTT = rtt
+		}
+	}
+	e.mu.Unlock()
+}
+
 // OnSend records that the packet with monotonic counter ctr (wire size bytes)
 // left at time now. filler: it was not sent because there was something to
 // send -- a keepalive, a report, a ping -- so what its delivery measures is
@@ -235,9 +260,21 @@ func (e *Estimator) OnSend(ctr uint64, bytes int, now time.Time, filler bool) {
 	if !filler {
 		phase, cycle = r.sendPhase(limited), r.cycleID(limited)
 	}
+	if !filler {
+		// A filler takes none of the path's window: an end that only
+		// reports and acknowledges hears of its own packets seldom, and
+		// what it has to say must not wait behind them.
+		e.sum += uint64(bytes)
+	}
+	e.totalSentBytes += uint64(bytes)
+	e.totalSentPkts++
 	if g := &e.tag; e.retag || idle || g.n == 0 || g.limited != limited || g.phase != phase || g.cycle != cycle {
-		t := sentTag{n: g.n + 1, delivered: e.last.Bytes, recvAt: e.last.RecvAt, sentAt: e.lastSentAt,
-			clocked: e.haveLast, limited: limited, phase: phase, cycle: cycle}
+		nextN := g.n + 1
+		if slot := &e.tags[int(nextN)&(len(e.tags)-1)]; slot.n != 0 && slot.lastSum > e.ackSum && len(e.tags) < maxTagRing {
+			e.lengthenTags()
+		}
+		t := sentTag{n: nextN, delivered: e.last.Bytes, recvAt: e.last.RecvAt, sentAt: e.lastSentAt,
+			lastSum: e.sum, clocked: e.haveLast, limited: limited, phase: phase, cycle: cycle}
 		if idle {
 			// Nothing is on its way: what is sent now is measured from
 			// now, and from when its first packet arrives at the soonest.
@@ -251,23 +288,30 @@ func (e *Estimator) OnSend(ctr uint64, bytes int, now time.Time, filler bool) {
 		}
 		e.tag, e.retag = t, false
 		e.tags[int(t.n)&(len(e.tags)-1)] = t
+	} else {
+		e.tag.lastSum = e.sum
+		e.tags[int(e.tag.n)&(len(e.tags)-1)].lastSum = e.sum
 	}
 	if phase == crPhase {
 		r.cr.sent += float64(bytes)
 	}
-	if !filler {
-		// A filler takes none of the path's window: an end that only
-		// reports and acknowledges hears of its own packets seldom, and
-		// what it has to say must not wait behind them.
-		e.sum += uint64(bytes)
-	}
 	si := &e.sent[ctr&uint64(len(e.sent)-1)]
-	if si.set && si.sum > e.ackSum && int(e.sum-e.ackSum) <= 2*r.cwnd() {
+	if si.set && si.sum > e.ackSum && int(e.sum-e.ackSum) <= 2*r.cwnd() && len(e.sent) < maxSendRing {
 		e.lengthen()
 		si = &e.sent[ctr&uint64(len(e.sent)-1)]
 	}
-	*si = sendInfo{ctr: ctr, at: at, sum: e.sum, tag: e.tag.n, bytes: uint16(min(bytes, math.MaxUint16)), set: true}
+	*si = sendInfo{ctr: ctr, at: at, sum: e.sum, tag: e.tag.n, bytes: uint16(min(bytes, math.MaxUint16)), phase: phase, cycle: cycle, set: true}
 	e.mu.Unlock()
+}
+
+func (e *Estimator) lengthenTags() {
+	tags := make([]sentTag, 2*len(e.tags))
+	for _, g := range e.tags {
+		if g.n != 0 {
+			tags[int(g.n)&(len(tags)-1)] = g
+		}
+	}
+	e.tags = tags
 }
 
 // lengthen doubles how many sends are remembered, for a send that would
@@ -279,18 +323,16 @@ func (e *Estimator) OnSend(ctr uint64, bytes int, now time.Time, filler bool) {
 // sender no window holds may hear no reports at all, and remembers no more
 // than it did.
 func (e *Estimator) lengthen() {
-	sent, tags := make([]sendInfo, 2*len(e.sent)), make([]sentTag, 2*len(e.tags))
+	sent := make([]sendInfo, 2*len(e.sent))
 	for _, si := range e.sent {
 		if si.set {
 			sent[si.ctr&uint64(len(sent)-1)] = si
 		}
 	}
-	for _, g := range e.tags {
-		if g.n != 0 {
-			tags[int(g.n)&(len(tags)-1)] = g
-		}
+	e.sent = sent
+	if len(e.tags) < maxTagRing {
+		e.lengthenTags()
 	}
-	e.sent, e.tags = sent, tags
 }
 
 // tagOf is the tag numbered n, if it is still kept.
@@ -365,6 +407,21 @@ func (e *Estimator) OnAck(a Ack, now time.Time) Sample {
 		// unsigned: their differences would wrap.
 		return sample
 	}
+	// Allow bounded headroom for initial phase-0 PQ exchange packets (which
+	// bypass OnSend on the sender while still being counted by the receiver),
+	// while strictly blocking fabricated Exabit byte/packet claims (X4).
+	const (
+		maxUnrecordedBytes = 64 << 10
+		maxUnrecordedPkts  = 512
+	)
+	if e.sent != nil && (a.Bytes > e.totalSentBytes+maxUnrecordedBytes || a.Packets > e.totalSentPkts+maxUnrecordedPkts) {
+		return sample
+	}
+	if e.sent != nil && e.haveLast {
+		if a.Bytes-e.last.Bytes > e.totalSentBytes+maxUnrecordedBytes || a.Packets-e.last.Packets > e.totalSentPkts+maxUnrecordedPkts {
+			return sample
+		}
+	}
 	if si != nil {
 		if g := e.tagOf(si.tag); g != nil {
 			// The rate at which the receiver took the bytes since the report
@@ -423,6 +480,7 @@ func (e *Estimator) OnAck(a Ack, now time.Time) Sample {
 	if advanced {
 		r.onAck(now, a.Bytes, rs, int(e.sum-e.ackSum))
 	}
+	r.crCheckTimeout(now)
 	return sample
 }
 
@@ -449,7 +507,8 @@ func (e *Estimator) span(a Ack) {
 		phase, cycle uint8
 		bytes        float64
 	}
-	var kinds []kind
+	var kindsBuf [8]kind
+	kinds := kindsBuf[:0]
 	if ring := uint64(len(e.sent)); sent > ring {
 		from = to - ring
 	}
@@ -459,10 +518,7 @@ func (e *Estimator) span(a Ack) {
 		if !si.set || si.ctr != base+n {
 			continue
 		}
-		k := kind{phase: phaseUncounted}
-		if g := e.tagOf(si.tag); g != nil {
-			k.phase, k.cycle = g.phase, g.cycle
-		}
+		k := kind{phase: si.phase, cycle: si.cycle}
 		if i := len(kinds) - 1; i >= 0 && kinds[i].phase == k.phase && kinds[i].cycle == k.cycle {
 			kinds[i].bytes += float64(si.bytes)
 		} else {
