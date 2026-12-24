@@ -687,7 +687,9 @@ and those carry tsubasa's handshake: the post-quantum key share holds the
 client's X25519 and ML-KEM-768 keys, and the placeholder a browser sends for
 Encrypted Client Hello holds the part sealed under the password. The server
 answers with a ServerHello carrying its keys and one more packet carrying its
-sealed part.
+sealed part, among packets of the number, the kinds and the sizes that the site
+given to it (`-look-site`) was seen to answer with, and the client ends the
+handshake as a browser does.
 
 Because the ML-KEM key crosses in the first flight, the session has its
 post-quantum keys **after one round trip**. Without the look they take a
@@ -1306,9 +1308,9 @@ UDP. Internally:
   difference. Treat `-obfs` as a step up from a stateless length filter, not as
   a protocol imitation.
 - **The QUIC look imitates the opening of a connection and the form of its
-  packets, not a browser's behaviour.** After the first flight a browser sends
-  Handshake packets of its own and a site sends its certificate in several;
-  under the look the client sends none and the server one. The sizes and
+  packets, not a browser's behaviour.** The handshake is followed to its end,
+  both ways, where the server is given a site (`-look-site`); without one its
+  answer is shorter than a site's. The sizes and
   timing of what follows are the tunnel's, not a page load's. The flight is a
   capture of one browser version and ages with it. It needs a path that
   carries datagrams of 1250 bytes: one whose size-dependent drops cover that

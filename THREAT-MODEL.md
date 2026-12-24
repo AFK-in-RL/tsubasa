@@ -96,11 +96,13 @@ that they matter.
   with four zero bytes and every data packet with its session id and counter —
   fingerprintable on the wire if obfs is off. **Run a public server with obfs
   enabled**; an end that runs without it warns at start.
-- **The QUIC look is a look.** It imitates how a browser's connection opens
-  and the form of its packets. After the first flight a browser sends
-  Handshake packets and a site sends its certificate in several; under the
-  look the client sends none and the server one, which an observer that
-  follows QUIC handshakes packet by packet can count. What follows has the
+- **The QUIC look is a look.** It imitates how a browser's connection opens,
+  to the end of the handshake, and the form of its packets. The client ends
+  the handshake with the packets a browser sends. A server that is given a
+  site (`-look-site`) asks it for its first flight, when it starts and every
+  six hours, and answers in as many datagrams, of the same sizes and kinds of
+  packets; without one it answers in two, which is fewer than a site sends,
+  and an observer can count them. What follows has the
   tunnel's sizes and timing, not a page load's, and one connection that stays
   up for hours carrying megabytes is not what a browser does either. The
   ClientHello is a capture of one browser version and must be renewed as
