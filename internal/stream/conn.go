@@ -175,6 +175,16 @@ const (
 	// takes it: its first packet back says what it holds from then on.
 	defaultStreamWindow = 8 << 20
 	defaultConnWindow   = 32 << 20
+	// interactiveLimit: streams that have sent fewer bytes than this
+	// (handshakes, DNS/DoH, SSH, API/HTTP requests, small responses) are
+	// scheduled ahead of bulk transfers so downloads do not stall interactive
+	// traffic. Once a stream sends past this threshold it moves to the bulk
+	// tier seamlessly.
+	interactiveLimit = 64 << 10
+	// interactiveBurst: at most this many packets in a row give interactive
+	// streams first pick before a bulk stream goes first (4:1 weighted
+	// priority), preventing bulk starvation under a flood of short streams.
+	interactiveBurst = 4
 )
 
 // Conn is one end of a connection.
@@ -241,6 +251,9 @@ type Conn struct {
 	turns        [3]uint64  // turns of the loop: for a packet, for the timer, for anything else
 	flushes      uint64     // calls of SendBatch
 	turn         []*Stream  // the streams, for the packets of the turn under way
+	turnFast     []*Stream  // interactive/short streams for the turn under way
+	turnBulk     []*Stream  // bulk streams for the turn under way
+	prioTurn     int        // consecutive packets where interactive streams went first
 	fed          []*Stream  // streams this turn took bytes from: their writers are woken at its end
 	trace        [24]string // the latest notable events, for Dump
 	traceN       int
@@ -1387,6 +1400,10 @@ func (c *Conn) sendAll(now time.Time) {
 		c.wakeWriters()
 		clear(c.turn)
 		c.turn = c.turn[:0]
+		clear(c.turnFast)
+		c.turnFast = c.turnFast[:0]
+		clear(c.turnBulk)
+		c.turnBulk = c.turnBulk[:0]
 	}()
 	c.stripesReview(now)
 	if c.backlog == 0 && c.listed > 0 {
@@ -1411,7 +1428,6 @@ func (c *Conn) sendAll(now time.Time) {
 	if mp < minPacketBytes {
 		return
 	}
-	c.turn = c.list(c.turn[:0])
 	for i := 0; i < 1024; i++ {
 		c.reporting()
 		probe := c.probesDue > 0
@@ -1715,15 +1731,12 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	c.backlog = 0
 	rtt := c.rtt()
 	renew := max(c.free()/windowStep, 1) // by the last turn's count of what was read: no more than now
-	c.mu.Lock()
-	ss := make([]*Stream, 0, len(c.streams))
-	for _, s := range c.streams {
-		ss = append(ss, s)
-	}
-	c.mu.Unlock()
+	c.turn = c.list(c.turn[:0])
+	c.turnFast = c.turnFast[:0]
+	c.turnBulk = c.turnBulk[:0]
 	var consumed uint64
 	var resets []*Stream
-	for _, s := range ss {
+	for _, s := range c.turn {
 		s.mu.Lock()
 		if s.wantReset && !s.resetSent {
 			resets = append(resets, s)
@@ -1731,6 +1744,11 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 		consumed += s.consumedTotal()
 		if !s.resetSent && !s.resetRecv {
 			c.backlog += s.finOff() - s.sendNext
+			if (s.local && !s.openSent) || s.sendNext < interactiveLimit {
+				c.turnFast = append(c.turnFast, s)
+			} else {
+				c.turnBulk = append(c.turnBulk, s)
+			}
 		}
 		s.readerPace(now, rtt)
 		s.step = renew
@@ -1806,29 +1824,89 @@ func (c *Conn) fill(b []byte, maxPacket int, frames []sentFrame) ([]byte, []sent
 		c.ctrl = c.ctrl[1:]
 	}
 	b, frames = c.fillDatagrams(b, maxPacket, frames)
-	ss := c.turn
-	if len(ss) == 0 {
-		ss = c.list(nil)
+	if len(c.turn) == 0 && len(c.turnFast) == 0 && len(c.turnBulk) == 0 {
+		return c.fillGroup(c.list(nil), b, maxPacket, frames)
 	}
-	// Streams take turns from where the last packet left off, so one busy
-	// stream cannot starve the rest.
-	n := len(ss)
-	for k := 0; k < n; k++ {
-		s := ss[(int(c.pn)+k)%n]
-		room := maxPacket - len(b) - streamFrameOverhead
-		if room <= 0 {
-			return b, frames
+	// Schedule interactive/short streams ahead of bulk transfers up to
+	// interactiveBurst packets in a row, then give bulk streams first turn so
+	// they can never starve. Any remaining room in the packet is filled by the
+	// other tier so link capacity is never wasted.
+	if len(c.turnFast) > 0 && (len(c.turnBulk) == 0 || c.prioTurn < interactiveBurst) {
+		var sentFast bool
+		b, frames, sentFast = c.fillFast(b, maxPacket, frames)
+		if len(c.turnBulk) > 0 {
+			if sentFast {
+				c.prioTurn++
+			}
+			if maxPacket-len(b)-streamFrameOverhead > 0 {
+				b, frames = c.fillGroup(c.turnBulk, b, maxPacket, frames)
+			}
 		}
-		b, frames = c.fillStream(s, b, maxPacket, frames)
+	} else {
+		c.prioTurn = 0
+		b, frames = c.fillGroup(c.turnBulk, b, maxPacket, frames)
+		if len(c.turnFast) > 0 && maxPacket-len(b)-streamFrameOverhead > 0 {
+			b, frames, _ = c.fillFast(b, maxPacket, frames)
+		}
 	}
 	return b, frames
 }
 
-func (c *Conn) fillStream(s *Stream, b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame) {
+func (c *Conn) fillFast(b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame, bool) {
+	before := len(frames)
+	n := len(c.turnFast)
+	if n == 0 {
+		return b, frames, false
+	}
+	var demoted []*Stream
+	start := int(c.pn) % n
+	for k := 0; k < n; k++ {
+		if maxPacket-len(b)-streamFrameOverhead <= 0 {
+			break
+		}
+		s := c.turnFast[(start+k)%n]
+		var fast bool
+		b, frames, fast = c.fillStream(s, b, maxPacket, frames)
+		if !fast {
+			demoted = append(demoted, s)
+		}
+	}
+	if len(demoted) > 0 {
+		dst := c.turnFast[:0]
+		for _, s := range c.turnFast {
+			if slices.Contains(demoted, s) {
+				c.turnBulk = append(c.turnBulk, s)
+			} else {
+				dst = append(dst, s)
+			}
+		}
+		clear(c.turnFast[len(dst):])
+		c.turnFast = dst
+	}
+	return b, frames, len(frames) > before
+}
+
+func (c *Conn) fillGroup(ss []*Stream, b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame) {
+	n := len(ss)
+	if n == 0 {
+		return b, frames
+	}
+	start := int(c.pn) % n
+	for k := 0; k < n; k++ {
+		if maxPacket-len(b)-streamFrameOverhead <= 0 {
+			return b, frames
+		}
+		b, frames, _ = c.fillStream(ss[(start+k)%n], b, maxPacket, frames)
+	}
+	return b, frames
+}
+
+func (c *Conn) fillStream(s *Stream, b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	isFast := func() bool { return (s.local && !s.openSent) || s.sendNext < interactiveLimit }
 	if s.resetSent || s.resetRecv {
-		return b, frames
+		return b, frames, false
 	}
 	if s.local && !s.openSent {
 		if nb := appendOpen(b, s.id, s.addr); len(nb)+streamFrameOverhead < maxPacket {
@@ -1836,13 +1914,13 @@ func (c *Conn) fillStream(s *Stream, b []byte, maxPacket int, frames []sentFrame
 			frames = append(frames, sentFrame{typ: fOpen, id: s.id})
 			s.openSent = true
 		} else {
-			return b, frames
+			return b, frames, true
 		}
 	}
 	for {
 		room := maxPacket - len(b) - streamFrameOverhead
 		if room <= 0 {
-			return b, frames
+			return b, frames, isFast()
 		}
 		var off, n uint64
 		fin := false
@@ -1851,7 +1929,7 @@ func (c *Conn) fillStream(s *Stream, b []byte, maxPacket int, frames []sentFrame
 			if s.finQueued() && !s.finSent && s.sendNext == s.finOff() {
 				off, n, fin = s.sendNext, 0, true // only the FIN is left: it goes alone
 			} else {
-				return b, frames
+				return b, frames, isFast()
 			}
 		} else {
 			off, n = s.sendNext, end-s.sendNext
@@ -1870,7 +1948,7 @@ func (c *Conn) fillStream(s *Stream, b []byte, maxPacket int, frames []sentFrame
 			s.finSent = true
 		}
 		if n == 0 {
-			return b, frames
+			return b, frames, isFast()
 		}
 	}
 }
