@@ -10,7 +10,26 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"errors"
+	mrand "math/rand/v2"
+	"sync"
 )
+
+var shaperRandPool = sync.Pool{
+	New: func() any {
+		var seed [32]byte
+		if _, err := rand.Read(seed[:]); err != nil {
+			panic("mimic: random bytes: " + err.Error())
+		}
+		return mrand.NewChaCha8(seed)
+	},
+}
+
+func randomShortFirstByte() byte {
+	r := shaperRandPool.Get().(*mrand.ChaCha8)
+	v := byte(r.Uint64())
+	shaperRandPool.Put(r)
+	return 0x40 | (v & 0x1f) // short header, fixed bit, spin bit 0 (RFC 9000)
+}
 
 // After the handshake a QUIC connection sends packets with a short header: a
 // first byte with the top bit clear and the next set, the destination
@@ -120,26 +139,51 @@ func (d *DataShaper) mask(sample []byte) [aes.BlockSize]byte {
 // Wrap returns pkt as it goes on the wire. pkt must be a data packet: twelve
 // bytes of header and at least sixteen sealed.
 func (d *DataShaper) Wrap(pkt []byte) []byte {
+	return d.WrapTo(make([]byte, 0, DataOverheadClient+len(pkt)), pkt)
+}
+
+// WrapTo appends the wire-shaped packet for pkt to dst (zero alloc when dst
+// has capacity DataOverheadClient+len(pkt)).
+func (d *DataShaper) WrapTo(dst, pkt []byte) []byte {
 	if len(pkt) < shortHdrInner+shortSample {
 		panic("mimic: a data packet shorter than its header and tag")
 	}
-	out := make([]byte, 0, DataOverheadClient+len(pkt))
-	var first [1]byte
-	if _, err := rand.Read(first[:]); err != nil {
-		panic("mimic: random bytes: " + err.Error())
-	}
-	out = append(out, 0x40|first[0]&0x3f) // short header, fixed bit; the rest as if masked
+	dst = append(dst, randomShortFirstByte())
 	if d.client {
 		id := d.connID(pkt)
-		out = append(out, id[:]...)
+		dst = append(dst, id[:]...)
 	}
-	at := len(out)
-	out = append(out, pkt...)
-	m := d.mask(out[at+shortHdrInner:])
+	at := len(dst)
+	dst = append(dst, pkt...)
+	m := d.mask(dst[at+shortHdrInner:])
 	for i := 0; i < shortHdrInner; i++ {
-		out[at+i] ^= m[i]
+		dst[at+i] ^= m[i]
 	}
-	return out
+	return dst
+}
+
+// WrapIn shapes buf[head:head+n] in place, writing the short header immediately
+// before head (head must be >= DataOverheadClient for client or DataOverheadServer
+// for server). Returns the shaped subslice with zero allocations and zero copies.
+func (d *DataShaper) WrapIn(buf []byte, head, n int) []byte {
+	if n < shortHdrInner+shortSample {
+		panic("mimic: a data packet shorter than its header and tag")
+	}
+	ov := DataOverheadServer
+	if d.client {
+		ov = DataOverheadClient
+	}
+	start := head - ov
+	buf[start] = randomShortFirstByte()
+	if d.client {
+		id := d.connID(buf[head : head+n])
+		copy(buf[start+1:head], id[:])
+	}
+	m := d.mask(buf[head+shortHdrInner : head+shortHdrInner+shortSample])
+	for i := 0; i < shortHdrInner; i++ {
+		buf[head+i] ^= m[i]
+	}
+	return buf[start : head+n]
 }
 
 // headerAt is where the masked header begins in a packet this end receives: a
@@ -159,19 +203,34 @@ func (d *DataShaper) Unwrap(b []byte) ([]byte, error) {
 	if len(b) < at+shortHdrInner+shortSample || b[0]&0xc0 != 0x40 {
 		return nil, ErrNotData
 	}
-	out := make([]byte, len(b)-at)
-	copy(out, b[at:])
-	m := d.mask(out[shortHdrInner:])
+	return d.UnwrapTo(make([]byte, len(b)-at), b)
+}
+
+// UnwrapTo writes the unwrapped data packet into dst (which must be at least
+// len(b)-overhead bytes) with zero allocations.
+func (d *DataShaper) UnwrapTo(dst, b []byte) ([]byte, error) {
+	at := d.headerAt()
+	if len(b) < at+shortHdrInner+shortSample || b[0]&0xc0 != 0x40 {
+		return nil, ErrNotData
+	}
+	n := len(b) - at
+	if len(dst) < n {
+		dst = make([]byte, n)
+	} else {
+		dst = dst[:n]
+	}
+	copy(dst, b[at:])
+	m := d.mask(dst[shortHdrInner:])
 	for i := 0; i < shortHdrInner; i++ {
-		out[i] ^= m[i]
+		dst[i] ^= m[i]
 	}
 	if !d.client {
-		id := d.connID(out)
+		id := d.connID(dst)
 		if subtle.ConstantTimeCompare(id[:], b[1:1+connIDLen]) != 1 {
 			return nil, ErrNotData
 		}
 	}
-	return out, nil
+	return dst, nil
 }
 
 // PeekSID is the session id of a wire datagram, without unwrapping the rest: for

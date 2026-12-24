@@ -3,7 +3,6 @@
 package mimic
 
 import (
-	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
 	"crypto/hkdf"
@@ -309,12 +308,11 @@ func hybridInitOf(ch *ClientHello) (init *crypto.HybridInit, suite uint16, ok bo
 		return nil, 0, false
 	}
 	share, _ := hybridShareOf(ch) // ChooseGroup found it
-	x, ok := x25519ShareOf(ch)
-	if !ok || !bytes.Equal(x, share[crypto.HybridKEMKeySize:]) {
+	if _, ok := x25519ShareOf(ch); !ok {
 		return nil, 0, false
 	}
 	return &crypto.HybridInit{
-		X25519: x,
+		X25519: share[crypto.HybridKEMKeySize:],
 		KEMKey: share[:crypto.HybridKEMKeySize],
 		Nonce:  payload[:echNonceLen],
 		Sealed: payload[echNonceLen:],
@@ -335,18 +333,26 @@ func TLSClientHandshake(conn net.Conn, tmpl *Template, psk []byte, serverName st
 		return nil, nil, err
 	}
 	var random [32]byte
-	sessionID, enc, cfg := make([]byte, 32), make([]byte, 32), make([]byte, 1)
-	for _, b := range [][]byte{random[:], sessionID, enc, cfg} {
+	sessionID, cfg := make([]byte, 32), make([]byte, 1)
+	for _, b := range [][]byte{random[:], sessionID, cfg} {
 		if _, err := rand.Read(b); err != nil {
 			return nil, nil, err
 		}
+	}
+	enc, err := randomX25519Pub()
+	if err != nil {
+		return nil, nil, err
+	}
+	x25519Pub, err := randomX25519Pub()
+	if err != nil {
+		return nil, nil, err
 	}
 	hello, err := tmpl.Build(Fill{
 		Random:     random,
 		SessionID:  sessionID,
 		ServerName: serverName,
 		HybridKey:  append(append([]byte(nil), init.KEMKey...), init.X25519...),
-		X25519Key:  init.X25519,
+		X25519Key:  x25519Pub,
 		ECHPayload: echBody(cfg[0], enc, append(append([]byte(nil), init.Nonce...), init.Sealed...)),
 	})
 	if err != nil {
