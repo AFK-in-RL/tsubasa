@@ -40,6 +40,37 @@ func BinomRow(row []float64, n int, q float64) []float64 {
 	return row
 }
 
+// BinomAtLeast returns scratch space for reuse and the chance of at least need
+// successes in n trials (1 <= need <= n, 0 < q < 1). Sum in descending order
+// as for a suffix of BinomRow, with the same recurrence and cutoff.
+func BinomAtLeast(row []float64, n int, q float64, need int) ([]float64, float64) {
+	mode := min(int(float64(n+1)*q), n)
+	top := math.Exp(logFactorial(n) - logFactorial(mode) - logFactorial(n-mode) + float64(mode)*math.Log(q) + float64(n-mode)*math.Log1p(-q))
+	odds := q / (1 - q)
+
+	// Keep only the upper side of the mode: it is generated in reverse
+	// of the order needed for the sum. Add the lower side as it is made.
+	row = slices.Grow(row[:0], n-mode)[:0]
+	for i, p := mode, top; i < n && p > negligible; i++ {
+		p *= float64(n-i) / float64(i+1) * odds
+		row = append(row, p)
+	}
+	sum := 0.0
+	for i := len(row) - 1; i >= 0 && mode+1+i >= need; i-- {
+		sum += row[i]
+	}
+	if mode < need {
+		return row, sum
+	}
+	sum += top
+	odds = 1 / odds
+	for i, p := mode, top; i > need && p > negligible; i-- {
+		p *= float64(i) / float64(n-i+1) * odds
+		sum += p
+	}
+	return row, sum
+}
+
 // negligible is a chance that changes no decision taken here: they are of
 // parts in ten thousand and more.
 const negligible = 1e-15
