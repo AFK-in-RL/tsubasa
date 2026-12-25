@@ -968,7 +968,9 @@ func rebuild(have [][]byte, reps []repairRow, e int) map[int][]byte {
 	lead := make([]int, 0, m)
 	wideSolve := best != nil && best.group > 0
 	k := len(have)
-	room := make([]byte, m*(k+2*m))
+	work := scratch(m * (k + 2*m))
+	defer work.release()
+	room := work.b
 	for _, rp := range reps {
 		if len(rp.coded) != e {
 			continue
