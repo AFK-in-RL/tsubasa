@@ -1034,14 +1034,39 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 type recvStore struct {
 	base  uint64 // the watermark
 	slots []recvSlot
-	held  int // bytes kept
+	data  []recvData
+	next  uint32 // head of the free list, one-based like recvSlot.id
+	held  int    // bytes kept
 }
 
+// A gap, a rebuilt packet and a member whose bytes were released all
+// need a slot, but no slice. Keep the sliding array free of pointers.
 type recvSlot struct {
+	first uint64 // first packet of its stripe, or zero for a non-member
+	id    uint32 // one-based index into data, zero if no bytes are kept
+	index uint8  // memberOf checks index < stripeMax
 	got   bool
-	b     []byte // the packet as it came, while its stripe may want it
-	first uint64 // the first packet of the stripe it is of, if it is of one (packets are numbered from 1)
-	index int    // and its index there
+}
+
+type recvData struct {
+	b    []byte // the packet as it came, while its stripe may want it
+	next uint32 // next free entry when b is nil
+}
+
+// Keep indices rather than pointers so growing data can move its entries.
+func (r *recvStore) save(b []byte) uint32 {
+	if b == nil {
+		return 0
+	}
+	id := r.next
+	if id == 0 {
+		r.data = append(r.data, recvData{b: b})
+		return uint32(len(r.data))
+	}
+	d := &r.data[id-1]
+	r.next = d.next
+	d.b = b
+	return id
 }
 
 // advance moves the watermark to w and forgets what is below it: the packets
@@ -1061,10 +1086,14 @@ func (r *recvStore) advance(w uint64, spare *buffers) {
 
 // free lets go of the packet a slot keeps.
 func (r *recvStore) free(sl *recvSlot, spare *buffers) {
-	if sl.b != nil {
-		r.held -= len(sl.b)
-		spare.put(sl.b)
-		sl.b = nil
+	if sl.id != 0 {
+		d := &r.data[sl.id-1]
+		r.held -= len(d.b)
+		spare.put(d.b)
+		*d = recvData{next: r.next}
+		r.next = sl.id
+		// gather must still distinguish an arrived member from a gap.
+		sl.id = 0
 	}
 }
 
@@ -1089,7 +1118,7 @@ func (r *recvStore) put(pn uint64, b []byte, first uint64, index int) bool {
 		r.slots = append(r.slots, recvSlot{})
 	}
 	if !r.slots[i].got {
-		r.slots[i] = recvSlot{true, b, first, index}
+		r.slots[i] = recvSlot{first: first, id: r.save(b), index: uint8(index), got: true}
 		r.held += len(b)
 	}
 	return true
@@ -1247,11 +1276,11 @@ func (c *Conn) gather(set *recvSet) (have [][]byte, missing int) {
 	have = make([][]byte, set.k)
 	missing = set.k
 	for pn := set.first; pn <= set.first+set.span; pn++ {
-		if sl := c.store.slot(pn); sl != nil && sl.got && sl.first == set.first && sl.index < set.k && have[sl.index] == nil {
-			if sl.b == nil {
+		if sl := c.store.slot(pn); sl != nil && sl.got && sl.first == set.first && int(sl.index) < set.k && have[sl.index] == nil {
+			if sl.id == 0 {
 				return nil, -1 // here, and not kept: nothing can be rebuilt with it
 			}
-			have[sl.index] = ownPart(sl.b) // as its stripe has it
+			have[sl.index] = ownPart(c.store.data[sl.id-1].b) // as its stripe has it
 			missing--
 		}
 	}
