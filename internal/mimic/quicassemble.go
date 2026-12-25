@@ -169,6 +169,11 @@ func varintLen(v uint64) int {
 // (a client reading the server's flight knows it); when nil, the first packet's
 // own is used (a server reading the client's flight).
 func openInitial(datagrams [][]byte, dcid []byte, pick func(InitialSecrets) InitialKeys) (stream, hdrDCID, hdrSCID []byte, largest uint64, err error) {
+	stream, hdrDCID, hdrSCID, _, largest, err = openInitialRange(datagrams, dcid, pick)
+	return
+}
+
+func openInitialRange(datagrams [][]byte, dcid []byte, pick func(InitialSecrets) InitialKeys) (stream, hdrDCID, hdrSCID []byte, smallest, largest uint64, err error) {
 	var cs CryptoStream
 	var keys InitialKeys
 	started := false
@@ -176,7 +181,7 @@ func openInitial(datagrams [][]byte, dcid []byte, pick func(InitialSecrets) Init
 		for off := 0; off < len(d); {
 			h, err := ParseInitialHeader(d[off:])
 			if err != nil {
-				return nil, nil, nil, 0, err
+				return nil, nil, nil, 0, 0, err
 			}
 			if !started {
 				started = true
@@ -187,18 +192,23 @@ func openInitial(datagrams [][]byte, dcid []byte, pick func(InitialSecrets) Init
 				}
 				secrets, err := DeriveInitialSecrets(from)
 				if err != nil {
-					return nil, nil, nil, 0, err
+					return nil, nil, nil, 0, 0, err
 				}
 				keys = pick(secrets)
 			}
 			_, pn, payload, err := keys.Open(d[off:off+h.End], h.PNOffset, -1)
 			if err != nil {
-				return nil, nil, nil, 0, err
+				return nil, nil, nil, 0, 0, err
 			}
-			largest = max(largest, pn)
+			if largest == 0 && smallest == 0 {
+				smallest, largest = pn, pn
+			} else {
+				smallest = min(smallest, pn)
+				largest = max(largest, pn)
+			}
 			frames, err := ParseFrames(payload)
 			if err != nil {
-				return nil, nil, nil, 0, err
+				return nil, nil, nil, 0, 0, err
 			}
 			for _, f := range frames {
 				if f.Type == FrameCrypto {
@@ -208,7 +218,7 @@ func openInitial(datagrams [][]byte, dcid []byte, pick func(InitialSecrets) Init
 			off += h.End
 		}
 	}
-	return cs.Contiguous(), hdrDCID, hdrSCID, largest, nil
+	return cs.Contiguous(), hdrDCID, hdrSCID, smallest, largest, nil
 }
 
 // ReadClientInitialStream opens the datagrams of a client's Initial flight and
