@@ -375,7 +375,123 @@ func (s *Server) dialTarget(network string) func(context.Context, string) (net.C
 		}
 		return nil
 	}}
-	return func(ctx context.Context, addr string) (net.Conn, error) { return d.DialContext(ctx, network, addr) }
+	policy := s.cfg.StreamIP
+	return func(ctx context.Context, addr string) (net.Conn, error) {
+		return dialWithIPPolicy(ctx, policy, network, addr, net.DefaultResolver.LookupIPAddr, d.DialContext)
+	}
+}
+
+const streamIPv4FallbackMax = 3 * time.Second
+
+func dialWithIPPolicy(
+	ctx context.Context,
+	policy, network, addr string,
+	lookup func(context.Context, string) ([]net.IPAddr, error),
+	dial func(context.Context, string, string) (net.Conn, error),
+) (net.Conn, error) {
+	switch policy {
+	case "", "auto":
+		return dial(ctx, network, addr)
+	case "ipv4", "ipv6":
+		host, _, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if ip, err := netip.ParseAddr(host); err == nil {
+			ip = ip.Unmap()
+			if policy == "ipv4" && !ip.Is4() {
+				return nil, fmt.Errorf("refusing IPv6 target %q under stream-ip=ipv4", host)
+			}
+			if policy == "ipv6" && ip.Is4() {
+				return nil, fmt.Errorf("refusing IPv4 target %q under stream-ip=ipv6", host)
+			}
+		}
+		suffix := "4"
+		if policy == "ipv6" {
+			suffix = "6"
+		}
+		return dial(ctx, network+suffix, addr)
+	case "ipv4-first":
+		host, port, err := net.SplitHostPort(addr)
+		if err != nil {
+			return nil, err
+		}
+		if _, err := netip.ParseAddr(host); err == nil {
+			return dial(ctx, network, addr)
+		}
+		ips, err := lookup(ctx, host)
+		if err != nil {
+			return nil, err
+		}
+		var v4, v6 []string
+		for _, ipAddr := range ips {
+			a, ok := netip.AddrFromSlice(ipAddr.IP)
+			if !ok {
+				continue
+			}
+			a = a.Unmap()
+			if a.Is4() {
+				v4 = append(v4, a.String())
+			} else {
+				ipStr := a.String()
+				if ipAddr.Zone != "" {
+					ipStr += "%" + ipAddr.Zone
+				}
+				v6 = append(v6, ipStr)
+			}
+		}
+		if len(v4) == 0 && len(v6) == 0 {
+			return nil, fmt.Errorf("no addresses found for %q", host)
+		}
+		var lastErr error
+		if len(v4) > 0 {
+			v4Ctx := ctx
+			var cancel context.CancelFunc
+			if len(v6) > 0 {
+				budget := streamIPv4FallbackMax
+				if dl, ok := ctx.Deadline(); ok {
+					if half := time.Until(dl) / 2; half < budget {
+						budget = half
+					}
+				}
+				if budget > 0 {
+					v4Ctx, cancel = context.WithTimeout(ctx, budget)
+				}
+			}
+			for _, ip := range v4 {
+				conn, err := dial(v4Ctx, network+"4", net.JoinHostPort(ip, port))
+				if err == nil {
+					if cancel != nil {
+						cancel()
+					}
+					return conn, nil
+				}
+				lastErr = err
+				if ctx.Err() != nil || v4Ctx.Err() != nil {
+					break
+				}
+			}
+			if cancel != nil {
+				cancel()
+			}
+			if ctx.Err() != nil {
+				return nil, lastErr
+			}
+		}
+		for _, ip := range v6 {
+			conn, err := dial(ctx, network+"6", net.JoinHostPort(ip, port))
+			if err == nil {
+				return conn, nil
+			}
+			lastErr = err
+			if ctx.Err() != nil {
+				break
+			}
+		}
+		return nil, lastErr
+	default:
+		return nil, fmt.Errorf("invalid stream-ip policy %q", policy)
+	}
 }
 
 func refuseLocalTarget(_, address string, _ syscall.RawConn) error {

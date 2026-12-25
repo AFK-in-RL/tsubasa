@@ -28,6 +28,11 @@ func (c Config) Validate() error {
 	default:
 		return fmt.Errorf("relay config: invalid transport %q", c.Transport)
 	}
+	switch c.StreamIP {
+	case "", "auto", "ipv4-first", "ipv4", "ipv6":
+	default:
+		return fmt.Errorf("relay config: invalid stream-ip %q", c.StreamIP)
+	}
 	if c.Idle < 0 || c.Report < 0 || c.Autotune < 0 || c.ReorderHold < 0 {
 		return fmt.Errorf("relay config: durations must not be negative")
 	}

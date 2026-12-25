@@ -24,6 +24,7 @@ tun-addr = "10.9.0.1/24"   # the tunnel's own network: this end is .1, the clien
 #                            "10.9.0.1/24,fd09::1/64" carries IPv6 too: gateway then forwards and masquerades the IPv6 network as well
 gateway  = true            # send the clients' traffic on to the internet (forwarding and NAT, undone on exit)
 streams  = true            # open the clients' TCP connections here: yamabiko sends TCP as streams where the exit takes them
+# stream-ip = "auto"       # outbound IP family for streams: auto | ipv4-first | ipv4 | ipv6
 fec      = true            # error correction: the client has [fec] enabled = true
 obfs     = true            # obfuscation: the client has [obfs] enabled = true
 

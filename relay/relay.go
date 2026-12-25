@@ -134,6 +134,10 @@ type Config struct {
 	// connections they ask for (crypto.CapStream). Off, the server does not
 	// announce it and clients carry TCP inside the tunnel as before.
 	Streams bool
+	// StreamIP (Server) chooses the IP family dialed for outbound streams:
+	// "" / "auto" (default), "ipv4-first" (try IPv4 first, fall back to
+	// IPv6), "ipv4" (IPv4 only), or "ipv6" (IPv6 only).
+	StreamIP string
 	// NoTailRepair turns off the repair symbols a stream connection sends
 	// ahead of loss (internal/stream, stripe.go) on what this end sends:
 	// repairs then go only for what has been found lost.

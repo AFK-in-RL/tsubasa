@@ -86,6 +86,7 @@ func main() {
 	maxRate := flag.String("max-rate", "", "server: the most the streams sent to clients take on the wire, in bits a second with IP and UDP headers counted, as 100M (k, M, G): the machine's port speed, which the stream rate control then never goes above. Shared by the clients: what one does not use, the others may. What goes as packets is not held to it")
 	connWindow := flag.String("conn-window", "32M", "server, with -streams: how far a client's streams may run ahead of what is read here, all together, as 32M (K, M, G): what each client's streams may make this server hold. One stream has a quarter of it at the most; over a long, fast path more of it lets one go faster")
 	streams := flag.Bool("streams", false, "server: take TCP connections from clients as reliable streams and open them here, resolving names here too (yamabiko's SOCKS mode uses them when this is on); off, TCP is carried inside the tunnel")
+	streamIP := flag.String("stream-ip", "auto", "server, with -streams: IP family for outbound connections: auto | ipv4-first | ipv4 | ipv6 (ipv4-first tries IPv4 first and falls back to IPv6 for IPv6-only targets or unreachable IPv4)")
 	gateway := flag.Bool("gateway", false, "server: act as an internet gateway (enable ip_forward + NAT the tunnel subnet; auto-reverted on exit)")
 	multi := flag.Bool("multi", false, "server: serve many clients over one TUN, demuxed by inner address (each client needs a distinct tun-addr)")
 	peersPath := flag.String("peers", "", "server: file giving each client a password of its own and the inner addresses it may use (one [name] section each: password, ips); implies -multi. Without it every client shares the one password, and any of them can take over another's inner address. With it, the shared password may be left out, and then only the listed clients are served")
@@ -200,6 +201,7 @@ func main() {
 		cfg.LookName = *lookName
 	} else {
 		cfg.Streams = *streams
+		cfg.StreamIP = *streamIP
 		cfg.ClientToClient = *clientToClient
 		cfg.NoTailRepair = !*tailRepair
 		cfg.LookTarget = *lookSite
