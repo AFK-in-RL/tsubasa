@@ -36,6 +36,7 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/internal/cc"
+	"github.com/AFK-in-RL/tsubasa/internal/fec"
 	"github.com/AFK-in-RL/tsubasa/internal/near"
 )
 
@@ -329,6 +330,8 @@ type Conn struct {
 	last         int          // where in it a LAST begins, if it has one
 	sendErrAt    time.Time    // when a failed Send was last logged
 	sendErrCount int
+
+	spareRepair *fec.RepairBatch // at most one spent batch, owned by the sending loop
 
 	odds      odds
 	back      lossShare     // what the way back loses, to size by until a path has counted anything of its own (sizing)
@@ -1005,6 +1008,9 @@ func (c *Conn) run() {
 		c.sendAll(now)
 		c.reap()
 		c.publish()
+		if c.live == 0 {
+			c.spareRepair = nil // receive slots need not be empty for sending to be idle
+		}
 		if c.live == 0 && len(c.store.slots) == 0 {
 			c.spare.b, c.spare.least, c.most = nil, 0, 0 // nothing is under way: the memory is given back
 		} else if now.Sub(c.trimmed) >= time.Second {
@@ -1876,6 +1882,7 @@ func (c *Conn) sendPacket(now time.Time, maxPacket int, withData bool) (bool, bo
 	if c.whole(c.lane) {
 		room -= c.headLen + 1 + repairHead(pn, c.shorts) // so that a repair of this packet, whole, fits one, a byte more ahead of it
 	}
+	taken := rep // an urgent report below may displace the repair
 	// The reports go ahead of the packet's own content (wire.go). before is
 	// what a packet holds ahead of its frames with n bytes of them.
 	var reports []byte
@@ -1909,6 +1916,12 @@ func (c *Conn) sendPacket(now time.Time, maxPacket int, withData bool) (bool, bo
 			b = appendRepair(b, rep.first, rep.span, rep.k, rep.brief || rep.beside, rep.uncut, nth, sym)
 		}
 		frames = append(frames, sentFrame{typ: fRepair})
+	}
+	// Both repair encodings copy sym into b. Even a queued send now uses
+	// only the packet's copy, and a displaced repair needs no copy at all.
+	if taken != nil && len(taken.ready) == 0 {
+		c.spareRepair = taken.batch
+		taken.ready, taken.batch = nil, nil
 	}
 	if withData && (rep == nil || ride != nil) {
 		b, frames = c.fill(b, room, frames)
