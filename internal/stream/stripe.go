@@ -700,13 +700,24 @@ func (c *Conn) stripeGrants(s *stripe, poke, fly int) bool {
 			// drops once in each cycle of probing, 1.3 % of the rate.
 			p = min(p, s.on.pv.LossBelow)
 		}
+		cut, need := s.cut(), s.need()
 		if s.brief {
 			p = max(p, s.on.spells.share())
-			return c.odds.coveredSpells(p, max(p, min(c.lostAgain, maxLoss)), s.cut(), s.need(), srcs, fly) < s.aim
+			return c.odds.coveredSpells(p, max(p, min(c.lostAgain, maxLoss)), cut, need, srcs, fly) < s.aim
 		}
-		if c.odds.coveredCut(p, s.cut(), s.need(), srcs, fly) < s.aim {
-			return true
+		// For whole packets, each source or repair that arrives counts as one
+		// symbol. If y sources are lost, need+y repairs suffice: that is,
+		// need+srcs arrivals among srcs+fly independent trials at the same rate.
+		if cut == 1 && srcs > 0 && p > 0 && p <= maxLoss && fly >= need && need+srcs > 0 {
+			fast := c.odds.coveredCut(p, 1, need+srcs, 0, fly+srcs)
+			// The two sums round differently. Near the target, keep the old
+			// comparison. This margin is empirical, not a bound on roundoff.
+			const coverageGuard = 1e-8
+			if math.Abs(fast-s.aim) > coverageGuard {
+				return fast < s.aim
+			}
 		}
+		return c.odds.coveredCut(p, cut, need, srcs, fly) < s.aim
 	}
 	return false
 }
@@ -998,11 +1009,17 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 	if reps < need {
 		return 0
 	}
+	if srcs == 0 {
+		var sum float64
+		o.reps, sum = cc.BinomAtLeast(o.reps, reps, 1-p, need)
+		return sum
+	}
 	// atLeast[m]: the chance that m or more of the repairs arrive.
 	o.reps = cc.BinomRow(o.reps, reps, 1-p)
 	atLeast := o.reps
 	sum := 0.0
-	for m := reps; m >= 0; m-- {
+	// Queries start at need; at returns 1 for nonpositive thresholds.
+	for m := reps; m >= max(1, need); m-- {
 		sum += atLeast[m]
 		atLeast[m] = sum
 	}
@@ -1014,9 +1031,6 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 			return 0
 		}
 		return atLeast[m]
-	}
-	if srcs == 0 {
-		return at(need)
 	}
 	chance := 0.0
 	o.srcs = cc.BinomRow(o.srcs, srcs, p)
