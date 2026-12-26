@@ -998,6 +998,11 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 	if reps < need {
 		return 0
 	}
+	if srcs == 0 {
+		var sum float64
+		o.reps, sum = cc.BinomAtLeast(o.reps, reps, 1-p, need)
+		return sum
+	}
 	// atLeast[m]: the chance that m or more of the repairs arrive.
 	o.reps = cc.BinomRow(o.reps, reps, 1-p)
 	atLeast := o.reps
@@ -1014,9 +1019,6 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 			return 0
 		}
 		return atLeast[m]
-	}
-	if srcs == 0 {
-		return at(need)
 	}
 	chance := 0.0
 	o.srcs = cc.BinomRow(o.srcs, srcs, p)
