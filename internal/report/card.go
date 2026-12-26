@@ -10,6 +10,7 @@ package report
 
 import (
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -195,7 +196,8 @@ func counterDelta(last, first uint64) uint64 {
 // Render produces the human-readable scorecard, up to now.
 func (c *Card) Render(now time.Time) string {
 	const ms = time.Millisecond
-	ran := now.Sub(c.start).Round(time.Second)
+	elapsed := now.Sub(c.start)
+	ran := reportDuration(elapsed)
 	var b strings.Builder
 	fmt.Fprintf(&b, "\n═══ tsubasa scorecard · ran %s ═══\n", ran)
 	if c.n == 0 {
@@ -245,11 +247,19 @@ func (c *Card) Render(now time.Time) string {
 	}
 	t := c.tally
 	t.add(stateOf(c.last), now.Sub(c.last.At))
-	if t.down > 0 {
-		fmt.Fprintf(&b, "  available  %.1f%% of %s (nothing got through %d time(s), %.0fs in all)\n",
-			t.up/(t.up+t.down)*100, ran, c.silences, t.down)
-	} else {
-		fmt.Fprintf(&b, "  available  all of %s\n", ran)
+	period := reportDuration(t.measured).String()
+	if t.measured != elapsed {
+		period += " measured"
+	}
+	switch {
+	case t.measured == 0:
+		fmt.Fprintln(&b, "  available  not yet measured")
+	case t.down > 0:
+		downtime := reportDuration(time.Duration(math.Round(t.down * float64(time.Second))))
+		fmt.Fprintf(&b, "  available  %.1f%% of %s (nothing got through %d time(s), %s in all)\n",
+			t.up/(t.up+t.down)*100, period, c.silences, downtime)
+	default:
+		fmt.Fprintf(&b, "  available  all of %s\n", period)
 	}
 	win := "none detected"
 	if c.window.Hi >= c.window.Lo && c.window.Hi > 0 {
@@ -263,6 +273,15 @@ func (c *Card) Render(now time.Time) string {
 		fmt.Fprintf(&b, "  SCORE      none: no round trip was measured\n")
 	}
 	return b.String()
+}
+
+// Keep the same precision for the window, coverage and downtime. Even a
+// short final sample must not turn into a zero-length interval.
+func reportDuration(d time.Duration) time.Duration {
+	if d < time.Millisecond {
+		return d
+	}
+	return d.Round(time.Millisecond)
 }
 
 // renderChain prints the link-aware per-hop section, ordered from the client

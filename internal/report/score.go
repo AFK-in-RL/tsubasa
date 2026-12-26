@@ -20,8 +20,9 @@ import (
 // How long a way is counts whether the server is far or the way a roundabout
 // one: a tunnel sees the time and not the reason.
 type tally struct {
-	up, down    float64 // seconds measured, and seconds in which nothing got through
-	delay, loss float64 // over the first, summed: seconds to allow for an answer, and the share of what is sent there and back that is lost
+	up, down    float64       // seconds measured, and seconds in which nothing got through
+	delay, loss float64       // over the first, summed: seconds to allow for an answer, and the share of what is sent there and back that is lost
+	measured    time.Duration // exact combined time up and down, for the report's coverage check
 }
 
 // state is a line as a look found it. It holds until the next one.
@@ -60,8 +61,10 @@ func (t *tally) add(s state, held time.Duration) {
 	case secs <= 0:
 	case s.silent:
 		t.down += secs
+		t.measured += held
 	case s.known:
 		t.up, t.delay, t.loss = t.up+secs, t.delay+s.delay*secs, t.loss+s.loss*secs
+		t.measured += held
 	}
 }
 
