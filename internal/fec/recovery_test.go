@@ -55,3 +55,37 @@ func BenchmarkRebuildStripe(b *testing.B) {
 		})
 	}
 }
+
+func BenchmarkRebuildEach(b *testing.B) {
+	prev := best
+	best = nil
+	defer func() { best = prev }()
+	for _, tc := range [][2]int{{64, 1}, {64, 19}, {128, 38}} {
+		n, lost := tc[0], tc[1]
+		b.Run(fmt.Sprintf("packets=%d/lost=%d", n, lost), func(b *testing.B) {
+			rng := rand.New(rand.NewSource(47))
+			src := make([][]byte, 2*n)
+			for i := range src {
+				src[i] = make([]byte, 700)
+				rng.Read(src[i])
+			}
+			have := append([][]byte(nil), src...)
+			for _, i := range rng.Perm(n)[:lost] {
+				have[2*i], have[2*i+1] = nil, nil
+			}
+			block := NewBlock(src)
+			repairs := block.Repairs(0, 2*lost)
+			e := block.E()
+			got := Rebuild(have, repairs, e)
+			for i, p := range have {
+				if p == nil && !bytes.Equal(got[i], src[i]) {
+					b.Fatalf("source %d not recovered", i)
+				}
+			}
+			b.ReportAllocs()
+			for b.Loop() {
+				Rebuild(have, repairs, e)
+			}
+		})
+	}
+}
