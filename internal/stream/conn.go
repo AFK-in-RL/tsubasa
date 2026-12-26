@@ -1981,6 +1981,7 @@ func (c *Conn) sendPacket(now time.Time, maxPacket int, withData bool) (bool, bo
 		}
 		r.st, r.repair = rep, true
 		rep.reps = append(rep.reps, r)
+		rep.rBytes += r.size
 		rep.poke = max(rep.poke-1, 0)
 		rep.repFly++
 		c.repairsSent++
