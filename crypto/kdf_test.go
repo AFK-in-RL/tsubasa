@@ -54,3 +54,11 @@ func BenchmarkDerivePSK(b *testing.B) {
 		DerivePSK("correct horse battery staple")
 	}
 }
+
+func TestSaltedCredential(t *testing.T) {
+	a := DerivePSK("v3$00000000000000000000000000000001$password")
+	b := DerivePSK("v3$00000000000000000000000000000002$password")
+	if bytes.Equal(a, b) {
+		t.Fatal("tenant salt ignored")
+	}
+}

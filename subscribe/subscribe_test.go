@@ -143,12 +143,12 @@ func TestParseSubscriptionRejectsTooManyNodes(t *testing.T) {
 func TestFetch(t *testing.T) {
 	body := base64.StdEncoding.EncodeToString([]byte(
 		"tsubasa://a@h1:443#Tokyo\ntsubasa://b@h2:443#Osaka\n"))
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(body))
 	}))
 	defer srv.Close()
 
-	nodes, err := Fetch(context.Background(), srv.URL)
+	nodes, err := fetch(context.Background(), srv.URL, srv.Client().Transport)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,12 +158,12 @@ func TestFetch(t *testing.T) {
 }
 
 func TestFetchRejectsOversizedBody(t *testing.T) {
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write([]byte(strings.Repeat("x", maxSubscriptionBody+1)))
 	}))
 	defer srv.Close()
 
-	if _, err := Fetch(context.Background(), srv.URL); err == nil {
+	if _, err := fetch(context.Background(), srv.URL, srv.Client().Transport); err == nil {
 		t.Fatal("expected oversized subscription error")
 	}
 }
@@ -206,5 +206,21 @@ func TestParseURIWithAChain(t *testing.T) {
 	back, err := ParseURI(n.URI())
 	if err != nil || back != n {
 		t.Fatalf("the link of %+v came back as %+v (%v)", n, back, err)
+	}
+}
+
+func TestSubscriptionPrivacy(t *testing.T) {
+	for _, s := range []string{"tsubasa://secret@host", "tsubasa://secret@host:99999", "tsubasa://secret%ZZ@host:1"} {
+		if _, err := ParseURI(s); err == nil || strings.Contains(err.Error(), "secret") {
+			t.Fatal("unsafe URI error")
+		}
+	}
+	if _, err := Fetch(context.Background(), "http://127.0.0.1/secret"); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatal("unsafe HTTP URL")
+	}
+	srv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { http.Redirect(w, r, "http://127.0.0.1/secret", 302) }))
+	defer srv.Close()
+	if _, err := fetch(context.Background(), srv.URL, srv.Client().Transport); err == nil || strings.Contains(err.Error(), "secret") {
+		t.Fatal("unsafe redirect")
 	}
 }

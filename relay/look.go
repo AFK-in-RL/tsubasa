@@ -160,6 +160,7 @@ type serverLook struct {
 	ctx context.Context // the server's run
 	acc *mimic.Acceptor
 
+	slots  chan struct{}
 	mu     sync.Mutex
 	sites  map[string]*siteRelay // by the name asked for; "": the one the server was given
 	eldest string                // of sites, the one for who asks for none of them
@@ -179,7 +180,7 @@ const maxSites = 16
 // resolved once: a relay sends nowhere else.
 func (s *Server) startLook(ctx context.Context) error {
 	refuse := func(key int) bool { return s.keys.list()[key].refuse != "" }
-	lk := &serverLook{s: s, ctx: ctx, acc: mimic.NewAcceptor(s.keys.look, nil), sites: make(map[string]*siteRelay)}
+	lk := &serverLook{slots: make(chan struct{}, 1024), s: s, ctx: ctx, acc: mimic.NewAcceptor(s.keys.look, nil), sites: make(map[string]*siteRelay)}
 	lk.acc.Refuse = refuse
 	s.keys.look.Responder().Here = s.has
 	if s.cfg.LookTarget != "" {
@@ -205,7 +206,7 @@ func (s *Server) startLook(ctx context.Context) error {
 // target, until ctx ends. name is the one it is asked for by.
 func (lk *serverLook) carry(ctx context.Context, r *siteRelay, name, site string, target netip.AddrPort) error {
 	probe, err := mimic.NewProbeRelay(mimic.ProbeRelayConfig{
-		Target: target,
+		Target: target, SharedSlots: lk.slots,
 		Send: func(to netip.AddrPort, b []byte) error {
 			_, err := lk.s.conn.WriteToUDP(b, net.UDPAddrFromAddrPort(to))
 			return err
@@ -330,8 +331,10 @@ func unmapped(a netip.AddrPort) netip.AddrPort {
 func (s *Server) lookLong(ctx context.Context, pkt []byte, addr *net.UDPAddr) {
 	from := unmapped(addr.AddrPort())
 	start := time.Now()
-	if !s.keys.gate.open(start) {
-		s.lookStray(pkt, addr)
+	if !s.keys.gate.open(start, from.Addr()) {
+		if s.look.isProber(from) || len(pkt) >= 1200 && mimic.IsQUIC(pkt) {
+			s.look.toSite(from, "", pkt)
+		}
 		return
 	}
 	o := s.look.acc.Offer(from, pkt)
@@ -363,7 +366,7 @@ func (s *Server) lookLong(ctx context.Context, pkt []byte, addr *net.UDPAddr) {
 	case mimic.FlightRepeat:
 		_ = s.sendRaw(o.Out, addr)
 	case mimic.FlightNotOurs:
-		s.keys.gate.spent(time.Since(start), time.Now())
+		s.keys.gate.spent(time.Since(start), time.Now(), from.Addr())
 		if n, due := s.keys.failed.count(time.Now()); due {
 			s.cfg.logf("%d flight(s) were not handshakes of this build, the latest from %v: %v", n, addr, o.Err)
 		}

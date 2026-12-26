@@ -172,7 +172,7 @@ func TestBlockOfFewLengthsRepairsAsTheFieldDoes(t *testing.T) {
 				t.Fatalf("%s, sources of %v bytes: kept where they are %v", name, sizes, inPlace)
 			}
 			for i, rep := range blk.Repairs(5, 6) {
-				c := genCoeffsMixed(RepairSeed(0, 5+i), len(src))
+				c := coeffsFor(RepairSeed(0, 5+i), len(src), true)
 				want := make([]byte, blk.E())
 				for s, sym := range padded(src, blk.E()) {
 					for x := range want {

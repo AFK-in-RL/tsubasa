@@ -49,6 +49,8 @@ func NewMiddle(conn packetWire, next *net.UDPAddr, downCfg, upCfg Config) *Middl
 // uses one at a time and goes to the next when the one in use falls silent, as
 // a client with several servers does.
 func NewMiddleTo(conn packetWire, next []*net.UDPAddr, downCfg, upCfg Config) *Middle {
+	downCfg.requireCarry = !downCfg.AllowHopByHop
+	upCfg.requireCarry = !upCfg.AllowHopByHop
 	m := &Middle{next: cloneServers(next), upCfg: upCfg, keepalive: middleKeepalive}
 	m.upCfg.Measure = true                  // the segment onward is measured, for whoever asks how it is doing
 	downCfg.Measure = true                  // and the one below, so that its client can measure its hop

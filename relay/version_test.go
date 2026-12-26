@@ -39,7 +39,7 @@ func TestPeerWithNoCommonVersionIsToldSo(t *testing.T) {
 			srvConn := udpListen(t)
 			defer srvConn.Close()
 			srv := NewServer(srvConn, startEcho(ctx, t), scfg)
-			srv.keys.resp.Speak(3, 3) // a server that has stopped speaking version 2
+			srv.keys.resp.Speak(2, 2) // a v2-only server
 			go srv.Run(ctx)
 
 			ccfg := cfg
@@ -54,13 +54,13 @@ func TestPeerWithNoCommonVersionIsToldSo(t *testing.T) {
 			}
 			// The client keeps trying (a server may be upgraded), so what it has
 			// learned is in its log: the reason, not a read timeout.
-			if got := cliLog.String(); !strings.Contains(got, noVersion) || !strings.Contains(got, "the peer speaks 3 to 3") {
+			if got := cliLog.String(); !strings.Contains(got, noVersion) || !strings.Contains(got, "the peer speaks 2 to 2") {
 				t.Errorf("client log does not name the reason:\n%s", got)
 			}
 			if strings.Contains(cliLog.String(), "timeout") {
 				t.Errorf("the client waited out a timeout instead of being told:\n%s", cliLog.String())
 			}
-			if got := srvLog.String(); !strings.Contains(got, noVersion) || !strings.Contains(got, "the peer speaks 2 to 2") {
+			if got := srvLog.String(); !strings.Contains(got, noVersion) || !strings.Contains(got, "the peer speaks 3 to 3") {
 				t.Errorf("server log does not name the reason:\n%s", got)
 			}
 		})

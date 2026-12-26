@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"crypto/aes"
 	"crypto/cipher"
+	"crypto/ecdh"
 	"crypto/hkdf"
 	"crypto/rand"
 	"crypto/sha256"
@@ -331,10 +332,19 @@ func (t *Template) Open(o Opening) (*ClientHandshake, [][]byte, error) {
 		return nil, nil, err
 	}
 	var random [32]byte
-	enc := make([]byte, 32)
+	standalone, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	echKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return nil, nil, err
+	}
+	enc := echKey.PublicKey().Bytes()
+
 	cfg := make([]byte, 1)
 	dcid := make([]byte, 8)
-	for _, b := range [][]byte{random[:], enc, cfg, dcid, ticket, token} {
+	for _, b := range [][]byte{random[:], cfg, dcid, ticket, token} {
 		if _, err := rand.Read(b); err != nil {
 			return nil, nil, err
 		}
@@ -345,7 +355,7 @@ func (t *Template) Open(o Opening) (*ClientHandshake, [][]byte, error) {
 		Random:     random,
 		ServerName: o.ServerName,
 		HybridKey:  hybrid,
-		X25519Key:  init.X25519,
+		X25519Key:  standalone.PublicKey().Bytes(),
 		QUICParams: o.QUICParams,
 		ECHPayload: echBody(cfg[0], enc, payload),
 		Ticket:     ticket,
@@ -627,8 +637,8 @@ func (s *Server) answerFlight(datagrams [][]byte, serverSCID []byte) (flight [][
 		return nil, nil, 0, nil, ErrNotOurs
 	}
 	share, _ := hybridShareOf(ch) // ChooseGroup found it
-	x, ok := x25519ShareOf(ch)
-	if !ok || !bytes.Equal(x, share[crypto.HybridKEMKeySize:]) {
+	x := share[crypto.HybridKEMKeySize:]
+	if _, ok := x25519ShareOf(ch); !ok {
 		return nil, nil, 0, nil, ErrNotOurs
 	}
 	// The reply fills one Handshake packet. A datagram too small to hold one is

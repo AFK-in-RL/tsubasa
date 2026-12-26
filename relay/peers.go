@@ -7,6 +7,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"hash/maphash"
 	"net/netip"
 	"sync"
 	"sync/atomic"
@@ -106,10 +107,34 @@ type keyring struct {
 // continuously, holding at most one second's worth. While it is spent, datagrams
 // that would need the trial are dropped untried. One from an address the server
 // already knows the key for needs no trial of every key, and is never dropped.
-type trialGate struct {
-	mu     sync.Mutex
+type trialBucket struct {
 	credit time.Duration
 	at     time.Time
+}
+
+// Fixed storage and a process-random hash bound the cost of spoofed addresses.
+func (g *trialGate) bucket(from netip.Addr) *trialBucket {
+	if !from.IsValid() {
+		return nil
+	}
+	if g.seed == (maphash.Seed{}) {
+		g.seed = maphash.MakeSeed()
+	}
+	from = from.Unmap()
+	bits := 48
+	if from.Is4() {
+		bits = 24
+	}
+	prefix := netip.PrefixFrom(from, bits).Masked()
+	return &g.buckets[maphash.Comparable(g.seed, prefix)%uint64(len(g.buckets))]
+}
+
+type trialGate struct {
+	seed    maphash.Seed
+	buckets [1024]trialBucket
+	mu      sync.Mutex
+	credit  time.Duration
+	at      time.Time
 }
 
 // trialBudget is the share of each second that may go into failed key trials: a
@@ -117,18 +142,33 @@ type trialGate struct {
 const trialBudget = 100 * time.Millisecond
 
 // open reports whether a trial may be made at now.
-func (g *trialGate) open(now time.Time) bool {
+func (g *trialGate) open(now time.Time, from netip.Addr) bool {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	g.refill(now)
+	if b := g.bucket(from); b != nil {
+		const quota = trialBudget / 4
+		if b.at.IsZero() {
+			b.credit = quota
+		} else if now.After(b.at) {
+			b.credit = min(quota, b.credit+now.Sub(b.at)/40)
+		}
+		b.at = now
+		if b.credit <= 0 {
+			return false
+		}
+	}
 	return g.credit > 0
 }
 
 // spent records that a trial which authenticated nothing took d.
-func (g *trialGate) spent(d time.Duration, now time.Time) {
+func (g *trialGate) spent(d time.Duration, now time.Time, from netip.Addr) {
 	g.mu.Lock()
 	g.refill(now)
 	g.credit -= d
+	if b := g.bucket(from); b != nil {
+		b.credit -= d
+	}
 	g.mu.Unlock()
 }
 
@@ -173,7 +213,7 @@ type shapers struct{ veil, quic, recs wireShaper }
 // newServerKey is the key of a client, or the shared one (name ""), at its
 // place in the ring.
 func newServerKey(cfg Config, p Peer, at int) *serverKey {
-	sk := &serverKey{name: p.Name, psk: p.PSK, refuse: p.Refuse, streams: p.StreamsOnly, since: time.Now(), at: at,
+	sk := &serverKey{name: p.Name, psk: append([]byte(nil), p.PSK...), refuse: p.Refuse, streams: p.StreamsOnly, since: time.Now(), at: at,
 		long: shapers{obfs.New(p.PSK, cfg.obfsMode()), mimic.NewDataShaper(p.PSK, false), mimic.NewRecordShaper(p.PSK)}}
 	sk.short = shapers{shorter(sk.long.veil), shorter(sk.long.quic), shorter(sk.long.recs)}
 	if len(p.AllowedIPs) > 0 {
@@ -258,7 +298,7 @@ func keyPSKs(keys []*serverKey) [][]byte {
 	psks := make([][]byte, len(keys))
 	for i, sk := range keys {
 		if !sk.removed.Load() {
-			psks[i] = sk.psk
+			psks[i] = append([]byte(nil), sk.psk...)
 		}
 	}
 	return psks
@@ -280,12 +320,13 @@ func (k *keyring) reserve(keys []*serverKey) {
 // key is reported as a failure, after logging why.
 func (k *keyring) accept(cfg Config, pkt []byte, only int, from fmt.Stringer) (resp []byte, sess *crypto.Session, key *serverKey, err error) {
 	start := time.Now()
-	if only < 0 && !k.gate.open(start) {
+	addr, _ := netip.ParseAddrPort(from.String())
+	if only < 0 && !k.gate.open(start, addr.Addr()) {
 		return nil, nil, nil, errBusy
 	}
 	resp, sess, i, err := k.resp.AcceptKey(pkt, only)
 	if only < 0 && errors.Is(err, crypto.ErrAuth) {
-		k.gate.spent(time.Since(start), time.Now())
+		k.gate.spent(time.Since(start), time.Now(), addr.Addr())
 	}
 	if err != nil {
 		// A response beside the error is for a peer that authenticated and cannot
@@ -295,6 +336,9 @@ func (k *keyring) accept(cfg Config, pkt []byte, only int, from fmt.Stringer) (r
 			return resp, nil, keys[i], err
 		}
 		return nil, nil, nil, err
+	}
+	if cfg.RequirePQ && !sess.Has(crypto.CapPQ) {
+		return nil, nil, nil, errors.New("relay: PQ required")
 	}
 	key = k.list()[i]
 	if key.removed.Load() {

@@ -41,12 +41,14 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/binary"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"math"
 	mrand "math/rand/v2"
 	"runtime"
 	"runtime/debug"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -98,8 +100,8 @@ const (
 // that carried it in 1 are gone. An end of 1 would take a datagram with
 // fields for one of a type it does not know, so the two do not meet.
 const (
-	Version    uint8 = 2
-	MinVersion uint8 = 2
+	Version    uint8 = 3
+	MinVersion uint8 = 3
 )
 
 // Caps is a set of capabilities: optional parts of the protocol that a build
@@ -273,7 +275,15 @@ func DerivePSKs(passwords ...string) [][]byte {
 		if i > 0 {
 			runtime.GC()
 		}
-		keys[i] = argon2.IDKey([]byte(p), pskSalt, pskTime, pskMemory, pskThreads, keySize)
+		salt := pskSalt
+		// A portable credential carries its own per-tenant 128-bit salt.
+		if raw, pass, ok := strings.Cut(strings.TrimPrefix(p, "v3$"), "$"); ok && strings.HasPrefix(p, "v3$") && len(raw) == 32 && pass != "" {
+			if b, err := hex.DecodeString(raw); err == nil {
+				salt = b
+				p = pass
+			}
+		}
+		keys[i] = argon2.IDKey([]byte(p), salt, pskTime, pskMemory, pskThreads, keySize)
 	}
 	debug.FreeOSMemory()
 	return keys
@@ -604,12 +614,24 @@ func (s *Session) Upgrade(shared, transcript []byte) error {
 		return err
 	}
 	h := sha256.Sum256(transcript)
+	defer clear(prk)
 	k, err := directionalKeys(prk, "pq v1|"+string(h[:]), s.initiator)
 	if err != nil {
 		return err
 	}
+	clear(s.chain)
 	s.phase[1], s.upgraded, s.chain = k, true, nil
 	return nil
+}
+
+// RetireInitial drops the handshake keys once KEM retransmissions are finished.
+// The caller must serialize this with SealInitial.
+func (s *Session) RetireInitial() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.upgraded {
+		s.phase[0] = nil
+	}
 }
 
 // directionalKeys expands prk into the two directions' keys and returns them
@@ -623,6 +645,8 @@ func directionalKeys(prk []byte, context string, initiator bool) (*keys, error) 
 	if err != nil {
 		return nil, err
 	}
+	defer clear(kC2S)
+	defer clear(kS2C)
 	sendKey, recvKey := kS2C, kC2S
 	if initiator {
 		sendKey, recvKey = kC2S, kS2C
@@ -651,6 +675,7 @@ func newSession(psk, dh, ephC, ephS []byte, sid uint32, initiator bool, version 
 	// Bind the full transcript (both ephemeral public keys, and the version
 	// settled on) into the expansion.
 	transcript := string(ephC) + string(ephS) + string([]byte{version})
+	defer clear(prk)
 	k, err := directionalKeys(prk, "v0|"+transcript, initiator)
 	if err != nil {
 		return nil, err
@@ -765,6 +790,7 @@ func (i *Initiator) Finish(resp []byte) (*Session, error) {
 		return nil, err
 	}
 	dh, err := i.priv.ECDH(peer)
+	defer clear(dh)
 	if err != nil {
 		return nil, err
 	}
@@ -940,6 +966,7 @@ func (r *Responder) accept(psk, ephC, pt []byte) (resp []byte, s *Session, err e
 		return nil, nil, err
 	}
 	dh, err := priv.ECDH(peer)
+	defer clear(dh)
 	if err != nil {
 		return nil, nil, err
 	}

@@ -48,7 +48,7 @@ func main() {
 	transport := flag.String("transport", "udp", "wire transport to listen with, as on tsubasa-server: udp | faketcp | auto. faketcp carries the wire under TCP headers, for paths that discard UDP (Linux, root); auto listens on both UDP and faketcp")
 	upTransport := flag.String("up-transport", "", "wire transport toward -next, as on tsubasa-client: udp | faketcp | auto (UDP, and fake-TCP where it is counted to deliver more). Empty: udp where -transport is auto, and otherwise what -transport says")
 	keepalive := flag.Duration("keepalive", 15*time.Second, "toward -next: keepalive interval, so that a chain that sits idle keeps its session there (0 disables)")
-	hop := flag.String("hop", "", "toward -next: after about this long (give or take a third) a session that has carried something is left, at its next rest, for a new one, from fresh source ports and with a handshake of its own. 0: never. Unless given, 15m with -look, and never without")
+	hop := flag.String("hop", "", "toward -next: after about this long (give or take a third) a session that has carried something is left, at its next rest, for a new one, from fresh source ports and with a handshake of its own. 0: never. Default: about 4m")
 	window := flag.String("window", "auto", "drop window as IPv4 total length LO-HI; 'auto' lets calibration set it")
 	calibrate := flag.Bool("calibrate", true, "self-calibrate the upstream segment: probe and track the next hop's drop window")
 	pmtu := flag.Bool("pmtu", true, "during upstream calibration, also discover the path MTU to the next hop")
@@ -142,7 +142,7 @@ func main() {
 	fec := relay.FECConfig{Enabled: *fecOn, MaxGen: *fecGen, MinRedundancy: *fecMin, ResidualTarget: *fecTarget, HARQ: *harq}
 	// Downstream-facing: we are the responder; the downstream peer calibrates and
 	// tells us its window, so we do not calibrate this side.
-	downCfg := relay.Config{
+	downCfg := relay.Config{RequirePQ: true,
 		PSK: crypto.DerivePSK(downPw),
 		Win: win, MaxWire: *mtu, Policy: pol,
 		Idle: *idle, FEC: fec, CC: *ccOn, Workers: *workers, Obfs: *obfsOn, ObfsPrefix: *obfsPrefix,
@@ -153,7 +153,7 @@ func main() {
 	}
 	// Upstream-facing: we are the initiator toward the next hop, so we calibrate
 	// this segment ourselves (just like a client does).
-	upCfg := relay.Config{
+	upCfg := relay.Config{RequirePQ: true,
 		PSK: crypto.DerivePSK(upPw), Win: win, MaxWire: *mtu, Policy: pol,
 		Calibrate: *calibrate, FEC: fec, CC: *ccOn, Obfs: *obfsOn, ObfsPrefix: *obfsPrefix,
 		Look: *look, LookName: *lookName,

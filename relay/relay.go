@@ -55,19 +55,24 @@ const maxDatagram = 65535
 // Win/MaxWire are the *starting* shaping parameters; with Calibrate set, the
 // client discovers the real window at runtime and pushes it to the server.
 type Config struct {
-	PSK       []byte
-	Win       sizing.Window
-	MaxWire   int
-	Policy    sizing.Policy
-	Idle      time.Duration  // Server: reap sessions idle this long (0 -> 120s)
-	Calibrate bool           // Client: run self-calibration after handshake
-	Calib     calib.Settings // Client: calibration tuning (MaxWire/Logger filled in if unset)
-	FEC       FECConfig      // forward error correction
-	Measure   bool           // send periodic ACKs so RTT/bandwidth can be estimated
-	CC        bool           // pace application datagrams at the path's rate (implies Measure)
-	Report    time.Duration  // Client: emit a scorecard every interval (0 = off)
-	OnReport  func(string)   // Client: sink for rendered scorecards (default: Logger)
-	News      *news.News     // Client: told of everything there is to see of the session: a datagram has come, a path or the session is another, or is silent
+	// AllowHopByHop permits a Middle to forward ordinary application packets.
+	// By default it requires a chain carrying a separate end-to-end session.
+	AllowHopByHop bool
+	requireCarry  bool
+	RequirePQ     bool // reject sessions without negotiated ML-KEM support
+	PSK           []byte
+	Win           sizing.Window
+	MaxWire       int
+	Policy        sizing.Policy
+	Idle          time.Duration  // Server: reap sessions idle this long (0 -> 120s)
+	Calibrate     bool           // Client: run self-calibration after handshake
+	Calib         calib.Settings // Client: calibration tuning (MaxWire/Logger filled in if unset)
+	FEC           FECConfig      // forward error correction
+	Measure       bool           // send periodic ACKs so RTT/bandwidth can be estimated
+	CC            bool           // pace application datagrams at the path's rate (implies Measure)
+	Report        time.Duration  // Client: emit a scorecard every interval (0 = off)
+	OnReport      func(string)   // Client: sink for rendered scorecards (default: Logger)
+	News          *news.News     // Client: told of everything there is to see of the session: a datagram has come, a path or the session is another, or is silent
 	// OnSession (clients), if set, is told whether a session just made carries
 	// streams: of the first, and of any that differs from the last in that or
 	// in the server it is with.
@@ -127,8 +132,7 @@ type Config struct {
 	// ports with a handshake of its own, as a reconnection is: the new one is
 	// serving before the old one is let go, and streams go on across it. To an
 	// observer a session is then a flow of minutes to one address and port,
-	// not of days. 0: under a look lookHop, for what it looks like does not
-	// last for days either, and otherwise never; negative: never.
+	// Zero selects about four minutes. Negative disables rotation.
 	Hop time.Duration
 	// Rests (Client): all that is open in the session is streams and exchanges of datagrams
 	// that this end began, so that with none open nobody at the far end waits to say
@@ -838,6 +842,9 @@ func NewServer(conn packetWire, upstream *net.UDPAddr, cfg Config) *Server {
 // headers. What fits nothing is a stranger's.
 func (s *Server) unwrap(pkt []byte, addr *net.UDPAddr, underTCP bool) (inner []byte, w worn, ss *serverSession, ok bool) {
 	fits := func(try worn) bool {
+		if s.cfg.Look != "" && try.as != looking {
+			return false
+		}
 		if try.as != bare && try.key.removed.Load() {
 			return false
 		}
@@ -865,13 +872,13 @@ func (s *Server) unwrap(pkt []byte, addr *net.UDPAddr, underTCP bool) (inner []b
 		w = ss.worn
 	default:
 		start := time.Now()
-		if !s.keys.gate.open(start) {
+		if !s.keys.gate.open(start, from.Addr()) {
 			return nil, worn{}, nil, false // see trialGate
 		}
 		if !slices.ContainsFunc(s.keys.list(), func(k *serverKey) bool {
 			return fits(worn{k, veiled, false}) || fits(worn{k, veiled, true}) || fits(worn{k, looking, false}) || fits(worn{k, looking, true})
 		}) {
-			s.keys.gate.spent(time.Since(start), time.Now())
+			s.keys.gate.spent(time.Since(start), time.Now(), from.Addr())
 			return nil, worn{}, nil, false
 		}
 	}
@@ -1367,6 +1374,9 @@ func (s *Server) accept(ctx context.Context, pkt []byte, addr *net.UDPAddr, w wo
 // found) and starts serving it. Whichever handshake made the session, it is the
 // same from here.
 func (s *Server) adopt(ctx context.Context, sess *crypto.Session, w worn, site string, addr *net.UDPAddr, answer func() error) {
+	if s.cfg.requireCarry && !sess.Has(crypto.CapCarry) {
+		return
+	}
 	w.short = w.as != bare && sess.Has(crypto.Cap312) // the packets, not the handshake that was
 	s.hint(addr.AddrPort(), w)
 	cfg := s.cfg.wearing(w.as)
@@ -2628,6 +2638,9 @@ func handshakeOver(tun wireConn, cfg Config) (*crypto.Session, time.Duration, er
 			}
 			for k := len(tries) - 1; k >= 0; k-- {
 				sess, err := tries[k].init.Finish(buf[:n])
+				if err == nil && cfg.RequirePQ && !sess.Has(crypto.CapPQ) {
+					return nil, 0, errors.New("relay: PQ required")
+				}
 				if err == nil {
 					return sess, time.Since(tries[k].sent), nil
 				}
@@ -2709,6 +2722,10 @@ func dialHandshake(addr *net.UDPAddr, cfg Config, obf *obfs.Obfuscator) (wireCon
 	if err != nil {
 		tun.Close()
 		return nil, nil, err
+	}
+	if cfg.requireCarry && !sess.Has(crypto.CapCarry) {
+		tun.Close()
+		return nil, nil, errors.New("relay: next hop must support session carriage")
 	}
 	short := sess.Has(crypto.Cap312)
 	if w, ok := tun.(*shapedWire); ok {
@@ -3676,14 +3693,13 @@ func (c *Client) watchWayOut(ctx context.Context, news <-chan struct{}) {
 }
 
 const (
-	lookHop = 15 * time.Minute // Config.Hop under a look, unless said
-	hopRest = 2 * time.Second  // nothing crossing for so long is a rest
+	hopRest = 2 * time.Second // nothing crossing for so long is a rest
 )
 
 // hop is how long a session is kept about, 0 for good.
 func (c Config) hop() time.Duration {
-	if c.Hop == 0 && c.Look != "" {
-		return lookHop
+	if c.Hop == 0 {
+		return 4 * time.Minute
 	}
 	return max(c.Hop, 0)
 }
@@ -3705,7 +3721,14 @@ func (c *Client) hopLoop(ctx context.Context) {
 		c.mu.Lock()
 		used, made := c.lastTX.After(c.lastHS), c.lastHS
 		c.mu.Unlock()
-		if !used || time.Since(made) < keysFor && c.newFlow(c.cfg.hop()/2) {
+		if !used {
+			continue
+		}
+		if time.Since(made) >= keysFor {
+			c.reconnect()
+			continue
+		}
+		if c.newFlow(c.cfg.hop() / 2) {
 			continue
 		}
 		rested := false

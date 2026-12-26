@@ -295,6 +295,7 @@ func (l *Link) pqHandle(f frame.Frame) [][]byte {
 			return nil
 		}
 		shared, ct := ek.Encapsulate()
+		defer clear(shared)
 		if err := l.sess.Upgrade(shared, append(key, ct...)); err != nil {
 			p.failed = err
 			return nil
@@ -325,6 +326,7 @@ func (l *Link) pqHandle(f frame.Frame) [][]byte {
 		}
 		ct := p.in.blob()
 		shared, err := p.dk.Decapsulate(ct)
+		defer clear(shared)
 		if err != nil {
 			p.failed = err
 			return nil
@@ -333,6 +335,7 @@ func (l *Link) pqHandle(f frame.Frame) [][]byte {
 			p.failed = err
 			return nil
 		}
+		l.sess.RetireInitial()
 		p.dk, p.out, p.in = nil, nil, nil
 		p.done.Store(true)
 		l.By(time.Now())
@@ -347,13 +350,14 @@ func (l *Link) pqHandle(f frame.Frame) [][]byte {
 
 // pqConfirm notes a frame that opened under the second keys: the other end has
 // them, and the responder's copy of the ciphertext is no longer needed.
-func (p *pqState) confirm() {
+func (p *pqState) confirm(sess *crypto.Session) {
 	if p.confirmed.Load() { // every packet after the first comes this way
 		return
 	}
 	p.mu.Lock()
 	if p.done.Load() {
 		p.out, p.answered = nil, nil
+		sess.RetireInitial()
 		p.confirmed.Store(true)
 	}
 	p.mu.Unlock()

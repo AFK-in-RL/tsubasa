@@ -9,6 +9,7 @@ import (
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/netip"
 	"sync"
@@ -300,7 +301,9 @@ func (s *rawSock) close() {
 		}
 		s.letGo()
 		if s.ruled {
-			_ = delRSTDrop(s.ports, s.six)
+			if err := delRSTDrop(s.ports, s.six); err != nil {
+				log.Printf("faketcp: removing RST drop rule: %v", err)
+			}
 		}
 	})
 }

@@ -1590,7 +1590,7 @@ func (l *Link) opened(room []Event, pl []byte, packet crypto.Packet, wire []byte
 			}
 			return nil, pk, nil
 		}
-		l.pq.confirm()
+		l.pq.confirm(l.sess)
 	}
 	if l.unheard.Load() && l.unheard.CompareAndSwap(true, false) {
 		l.trip(pk.Path, now)

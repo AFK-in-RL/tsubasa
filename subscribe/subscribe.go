@@ -56,21 +56,21 @@ type Node struct {
 func ParseURI(s string) (Node, error) {
 	u, err := url.Parse(strings.TrimSpace(s))
 	if err != nil {
-		return Node{}, err
+		return Node{}, fmt.Errorf("subscribe: malformed URI")
 	}
 	if u.Scheme != "tsubasa" {
 		return Node{}, fmt.Errorf("subscribe: not a tsubasa:// URI (%q)", u.Scheme)
 	}
 	if u.Host == "" {
-		return Node{}, fmt.Errorf("subscribe: missing host in %q", s)
+		return Node{}, fmt.Errorf("subscribe: missing host")
 	}
 	host, port, err := net.SplitHostPort(u.Host)
 	if err != nil || host == "" {
-		return Node{}, fmt.Errorf("subscribe: server must be host:port in %q", s)
+		return Node{}, fmt.Errorf("subscribe: server must be host:port")
 	}
 	pn, err := strconv.Atoi(port)
 	if err != nil || pn <= 0 || pn > 0xFFFF {
-		return Node{}, fmt.Errorf("subscribe: bad port %q in %q", port, s)
+		return Node{}, fmt.Errorf("subscribe: bad port")
 	}
 	q := u.Query()
 	n := Node{
@@ -224,16 +224,25 @@ func ParseSubscription(body []byte) ([]Node, error) {
 
 // Fetch downloads a subscription URL and parses it.
 func Fetch(ctx context.Context, subURL string) ([]Node, error) {
+	return fetch(ctx, subURL, http.DefaultTransport)
+}
+func fetch(ctx context.Context, subURL string, tr http.RoundTripper) ([]Node, error) {
 	ctx, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, subURL, nil)
-	if err != nil {
-		return nil, err
+	if err != nil || req.URL.Scheme != "https" || req.URL.Host == "" {
+		return nil, fmt.Errorf("subscribe: HTTPS URL required")
 	}
-	req.Header.Set("User-Agent", "yamabiko")
-	resp, err := http.DefaultClient.Do(req)
+	client := http.Client{Transport: tr, CheckRedirect: func(next *http.Request, via []*http.Request) error {
+		if next.URL.Scheme != "https" || len(via) >= 10 {
+			return fmt.Errorf("subscribe: invalid redirect")
+		}
+		next.Header.Del("Referer")
+		return nil
+	}}
+	resp, err := client.Do(req)
 	if err != nil {
-		return nil, err
+		return nil, fmt.Errorf("subscribe: download failed")
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {

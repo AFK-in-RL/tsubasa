@@ -4,6 +4,9 @@ package main
 
 import (
 	"context"
+	"crypto/rand"
+	"crypto/subtle"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -25,7 +28,15 @@ func controlListen(addr string) (net.Listener, error) {
 		if fi, err := os.Lstat(path); err == nil && fi.Mode()&os.ModeSocket != 0 {
 			_ = os.Remove(path) // left by a server that did not get to remove it
 		}
-		return net.Listen("unix", path)
+		ln, err := net.Listen("unix", path)
+		if err != nil {
+			return nil, err
+		}
+		if err = os.Chmod(path, 0600); err != nil {
+			ln.Close()
+			return nil, err
+		}
+		return ln, nil
 	}
 	host, _, err := net.SplitHostPort(addr)
 	if err != nil {
@@ -40,6 +51,7 @@ func controlListen(addr string) (net.Listener, error) {
 // control is the server's local control interface (docs/how-it-works.md,
 // "Changing clients while the server runs").
 type control struct {
+	token string
 	users *relay.Users
 	peers func() ([]relay.Peer, error) // the -peers file, read again
 }
@@ -90,11 +102,36 @@ func (c control) handler() http.Handler {
 		}
 		writeJSON(w, http.StatusOK, out)
 	})
-	return mux
+	return http.NewCrossOriginProtection().Handler(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if c.token != "" && subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), []byte("Bearer "+c.token)) != 1 {
+			w.WriteHeader(http.StatusUnauthorized)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	}))
 }
 
 // serve answers on ln until ctx ends.
 func (c control) serve(ctx context.Context, ln net.Listener) {
+	if ln.Addr().Network() != "unix" {
+		var secret [32]byte
+		rand.Read(secret[:])
+		c.token = base64.RawURLEncoding.EncodeToString(secret[:])
+		file, err := os.CreateTemp("", "tsubasa-control-*")
+		if err != nil {
+			ln.Close()
+			log.Printf("control token: %v", err)
+			return
+		}
+		defer os.Remove(file.Name())
+		_, err = file.WriteString(c.token)
+		if closeErr := file.Close(); err != nil || closeErr != nil {
+			ln.Close()
+			log.Print("cannot write control token")
+			return
+		}
+		log.Printf("control bearer token file: %s", file.Name())
+	}
 	srv := &http.Server{Handler: c.handler(), ReadHeaderTimeout: 5 * time.Second}
 	stop := context.AfterFunc(ctx, func() { _ = srv.Close() })
 	defer stop()

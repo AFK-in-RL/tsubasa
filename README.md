@@ -9,6 +9,8 @@
 
 # tsubasa
 
+**Breaking change in 322-dev.** Wire v3 requires a coordinated upgrade of clients, servers and middle relays. A v2 peer cannot connect in either direction. See the [migration notes](CHANGELOG.md#322-dev).
+
 **A UDP tunnel for bad network paths.** tsubasa carries traffic between two
 machines you run, across links that lose packets, reorder them, drop packets
 of certain sizes, or block UDP altogether, and keeps it moving where an

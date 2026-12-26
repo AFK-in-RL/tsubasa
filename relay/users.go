@@ -195,6 +195,7 @@ func (k *keyring) update(cfg Config, peers []Peer) (added, removed []*serverKey)
 			continue
 		}
 		sk.removed.Store(true)
+		clear(sk.psk)
 		removed = append(removed, sk)
 		if t, ok := since[sk.name]; !ok || sk.since.Before(t) {
 			since[sk.name] = sk.since

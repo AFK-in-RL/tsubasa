@@ -402,3 +402,22 @@ func genCoeffsMixed(seed uint32, n int) []byte {
 	fillCoeffsMixed(out, seed)
 	return out[:n]
 }
+
+// Two losses and two repairs cover all 6,084 and 8,281 minors in the KEM fixtures.
+func TestKEMRepairPairs(t *testing.T) {
+	for _, k := range []int{13, 14} {
+		for r := 0; r < k; r++ {
+			a := coeffsFor(RepairSeed(0, r), k, false)
+			for s := 0; s < r; s++ {
+				b := coeffsFor(RepairSeed(0, s), k, false)
+				for i := range k {
+					for j := 0; j < i; j++ {
+						if gfMul[a[i]][b[j]] == gfMul[a[j]][b[i]] {
+							t.Fatalf("k=%d rows=%d,%d columns=%d,%d", k, r, s, i, j)
+						}
+					}
+				}
+			}
+		}
+	}
+}

@@ -416,7 +416,7 @@ func TestWireSizesDodgeWindow(t *testing.T) {
 	if len(tap.sizes) == 0 {
 		t.Fatal("tap recorded nothing")
 	}
-	saw533 := false
+	sawPad := false
 	for _, s := range tap.sizes {
 		if s >= cfg.Win.Lo && s <= cfg.Win.Hi {
 			t.Fatalf("datagram of %d B landed inside window [%d,%d]", s, cfg.Win.Lo, cfg.Win.Hi)
@@ -424,12 +424,12 @@ func TestWireSizesDodgeWindow(t *testing.T) {
 		if s > cfg.MaxWire {
 			t.Fatalf("datagram of %d B exceeds MaxWire %d", s, cfg.MaxWire)
 		}
-		if s == 533 {
-			saw533 = true
+		if s > cfg.Win.Hi && s <= cfg.Win.Hi+64 {
+			sawPad = true
 		}
 	}
-	if !saw533 {
-		t.Fatalf("expected a 533-byte datagram (a 400 B payload padded up) in five sendings; sizes=%v", tap.sizes)
+	if !sawPad {
+		t.Fatalf("expected a padded datagram (a 400 B payload padded up) in five sendings; sizes=%v", tap.sizes)
 	}
 	t.Logf("observed %d wire datagrams, all outside [%d,%d]; sizes=%v",
 		len(tap.sizes), cfg.Win.Lo, cfg.Win.Hi, tap.sizes)
@@ -1433,6 +1433,7 @@ func TestUnifiedChainFECReport(t *testing.T) {
 
 	srv1 := udpListen(t) // middle -> tapB -> landing
 	defer srv1.Close()
+	base.AllowHopByHop = true // exercise the legacy datagram relay
 	m := NewMiddle(srv1, tapB.LocalAddr().(*net.UDPAddr), base, base)
 	go m.Run(ctx)
 
@@ -1845,6 +1846,7 @@ func TestLinkAwareChain(t *testing.T) {
 
 	srv2 := udpListen(t) // middle -> tapC -> node3
 	defer srv2.Close()
+	base.AllowHopByHop = true // exercise the legacy datagram relay
 	m2 := NewMiddle(srv2, delayTo(srv3, 40*time.Millisecond), base, base)
 	go m2.Run(ctx)
 
@@ -1966,4 +1968,38 @@ func keepaliveAnswered(c *Client) bool {
 	}
 	st := l.Paths()
 	return len(st) > 0 && st[0].MinRTT > 0 && st[0].Asked == 0
+}
+
+func TestCarriedV3Echo(t *testing.T) {
+	ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
+	defer cancel()
+	cfg := func(id byte) Config {
+		return Config{RequirePQ: true, PSK: bytes.Repeat([]byte{id}, crypto.PSKSize), MaxWire: 1452, Policy: sizing.Auto}
+	}
+	first, last, inner := cfg(1), cfg(2), cfg(3)
+	inner.MaxWire = 1200
+	exit := udpListen(t)
+	defer exit.Close()
+	carrier, wire := NewCarrier(exit, last)
+	defer wire.Close()
+	go carrier.Run(ctx)
+	go NewServer(wire, startEcho(ctx, t), inner).Run(ctx)
+	middle := udpListen(t)
+	defer middle.Close()
+	m := NewMiddle(middle, exit.LocalAddr().(*net.UDPAddr), first, last)
+	go m.Run(ctx)
+	app := &chanApp{in: make(chan []byte, 1), out: make(chan []byte, 1)}
+	c := NewCarriedClientVia(app, []*net.UDPAddr{middle.LocalAddr().(*net.UDPAddr)}, first, inner, time.Second)
+	if err := c.Start(ctx); err != nil {
+		t.Fatal(err)
+	}
+	app.in <- []byte("carried")
+	select {
+	case got := <-app.out:
+		if string(got) != "carried" {
+			t.Fatal("wrong echo")
+		}
+	case <-ctx.Done():
+		t.Fatal("no carried echo")
+	}
 }

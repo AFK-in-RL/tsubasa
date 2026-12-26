@@ -53,7 +53,7 @@ func main() {
 	reorderHold := flag.Duration("reorder-hold", 0, "how long the receiver waits for a missing datagram before giving it up and passing on what is held behind it (0 = the default, 40ms)")
 	reorderDepth := flag.Int("reorder-depth", 0, "how many datagrams ahead of a missing one the receiver holds before giving it up without waiting longer (0 = the default, 256; made a power of two)")
 	keepalive := flag.Duration("keepalive", 15*time.Second, "keepalive interval (0 to disable); under -look quic 27s, unless this is under 15s")
-	hop := flag.String("hop", "", "after about this long (give or take a third) a session that has carried something is left, at its next rest, for a new one, from fresh source ports and with a handshake of its own; the new one serves before the old is let go, and streams go on across it. A session is then a flow of minutes to one port, not of days. 0: never. Unless given, 15m with -look, and never without")
+	hop := flag.String("hop", "", "after about this long (give or take a third) a session that has carried something is left, at its next rest, for a new one, from fresh source ports and with a handshake of its own; the new one serves before the old is let go, and streams go on across it. A session is then a flow of minutes to one port, not of days. 0: never. Default: about 4m")
 	metricsAddr := flag.String("metrics", "", "serve metrics at this address (e.g. 127.0.0.1:9300; JSON at /, Prometheus at /metrics)")
 	password := flag.String("password", "", "PSK password (prefer TSUBASA_PASSWORD env)")
 	verbose := flag.Bool("v", false, "verbose logging")
@@ -110,7 +110,7 @@ func main() {
 		log.Fatal("tsubasa-client: -server is required")
 	}
 
-	cfg := relay.Config{
+	cfg := relay.Config{RequirePQ: true,
 		PSK:         crypto.DerivePSK(pw),
 		Win:         win,
 		MaxWire:     *mtu,

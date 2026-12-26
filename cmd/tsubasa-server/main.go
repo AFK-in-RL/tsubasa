@@ -41,7 +41,7 @@ func main() {
 	mtu := flag.Int("mtu", 1452, "max UDP payload to put on the wire (avoid IP fragmentation)")
 	policy := flag.String("policy", "auto", "reshaping policy: auto|padup|split")
 	obfsOn := flag.Bool("obfs", false, "a server knows which of its clients obfuscate and answers them so, with or without this; kept for command lines that have it")
-	look := flag.String("look", "", "a server answers a client in whatever look the client has, and needs none itself. Given one (quic), or a -look-site, it takes a fake-TCP connection whose SYN no client signed for a stranger's; clients older than 312.25 sign only under a look")
+	look := flag.String("look", "", "quic requires that look for UDP sessions. Given one (quic), or a -look-site, it takes a fake-TCP connection whose SYN no client signed for a stranger's; clients older than 312.25 sign only under a look")
 	lookSite := flag.String("look-site", "", "the real site, host:port, that flights which are not handshakes of this build are carried to (over UDP, as for HTTP/3), so that whoever probes the port talks to that site; it is sent at most three times what it sent. Over fake-TCP the same host:port over TCP. Empty: the site the clients' looks ask for (-look-name, look-name in yamabiko), once one has, at port 443, and over fake-TCP none")
 	obfsPrefix := flag.String("obfs-prefix", "none", "obfs prefix for this node's egress: none|tls (the client decodes either, so it need NOT match)")
 	transport := flag.String("transport", "udp", "wire transport: udp | faketcp | auto. faketcp carries the wire under TCP headers, for paths that discard UDP (Linux, root); auto listens on both UDP and faketcp.")
@@ -89,7 +89,7 @@ func main() {
 	if err != nil {
 		log.Fatalf("tsubasa-server: resolve upstream: %v", err)
 	}
-	cfg := relay.Config{
+	cfg := relay.Config{RequirePQ: true,
 		PSK:         crypto.DerivePSK(pw),
 		Win:         win,
 		MaxWire:     *mtu,

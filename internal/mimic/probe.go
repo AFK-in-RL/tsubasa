@@ -92,12 +92,13 @@ type ProbeConn interface {
 
 // ProbeRelayConfig says where flights go and how the relay reaches the network.
 type ProbeRelayConfig struct {
-	Target   netip.AddrPort                                 // the real site; the relay sends nowhere else
-	Send     func(to netip.AddrPort, b []byte) error        // the server's own socket, towards a prober
-	Dial     func(target netip.AddrPort) (ProbeConn, error) // nil: a UDP socket
-	Idle     time.Duration                                  // a flow with no datagram either way for this long ends; zero is probeIdle
-	MaxFlows int                                            // flows at once; zero is probeMaxFlows
-	Now      func() time.Time                               // nil is time.Now
+	SharedSlots chan struct{}                                  // optional shared bound across sites
+	Target      netip.AddrPort                                 // the real site; the relay sends nowhere else
+	Send        func(to netip.AddrPort, b []byte) error        // the server's own socket, towards a prober
+	Dial        func(target netip.AddrPort) (ProbeConn, error) // nil: a UDP socket
+	Idle        time.Duration                                  // a flow with no datagram either way for this long ends; zero is probeIdle
+	MaxFlows    int                                            // flows at once; zero is probeMaxFlows
+	Now         func() time.Time                               // nil is time.Now
 }
 
 // ProbeRelayStats counts what a relay has done.
@@ -371,8 +372,19 @@ func (r *ProbeRelay) flowLocked(from netip.AddrPort) (*probeFlow, error) {
 		r.stats.Refused++
 		return nil, ErrTooManyProbes
 	}
+	if slots := r.cfg.SharedSlots; slots != nil {
+		select {
+		case slots <- struct{}{}:
+		default:
+			r.stats.Refused++
+			return nil, ErrTooManyProbes
+		}
+	}
 	conn, err := r.cfg.Dial(r.cfg.Target)
 	if err != nil {
+		if r.cfg.SharedSlots != nil {
+			<-r.cfg.SharedSlots
+		}
 		return nil, err
 	}
 	f := &probeFlow{client: from, conn: conn, last: r.cfg.Now()}
@@ -401,6 +413,9 @@ func (r *ProbeRelay) sweepLocked() {
 func (r *ProbeRelay) endLocked(addr netip.AddrPort, f *probeFlow) {
 	_ = f.conn.Close()
 	delete(r.flows, addr)
+	if r.cfg.SharedSlots != nil {
+		<-r.cfg.SharedSlots
+	}
 }
 
 // Sweep ends the idle flows. The relay does it by itself, when the first has

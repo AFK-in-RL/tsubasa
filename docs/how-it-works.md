@@ -925,7 +925,9 @@ streams alone, which the server must take (`-streams`).
 **Changing clients while the server runs.** `-control 127.0.0.1:PORT` (or
 `unix:PATH`, whose file mode says who may use it; no other address is taken)
 serves a small HTTP interface beside the tunnel, for a program that manages
-the clients:
+the clients. Unix sockets use mode 0600. For TCP, read the random token from
+the mode-0600 file whose path is logged at startup. Send it as
+`Authorization: Bearer <token>` on every request. It changes on restart.
 
 - `POST /v1/reload` reads the `-peers` file again, as SIGHUP does. A client
   that stayed as it was keeps its sessions; one removed, given `refuse`, or

@@ -1,4 +1,4 @@
-# The tsubasa wire protocol, version 2
+# The tsubasa wire protocol, version 3
 
 This describes what two ends of a tsubasa tunnel send each other: enough to
 write another implementation, and enough to review the cryptography without
@@ -10,12 +10,8 @@ is what the other end must be able to read.
 Where this document and the code disagree, that is a bug in one of them;
 please report it.
 
-Version 2 is what builds numbered 310 and later speak. Version 1, of
-1.0.0-rc.3 and the builds numbered 300, differs in what the two ends tell
-each other beside the traffic (section 5.2 here; frames of their own there),
-and an end of one does not make a session with an end of the other: the
-handshake says so (3.4). Version 1 is described by this file as those
-releases have it.
+Version 3 requires both peers to upgrade together. Versions 1 and 2
+cannot join a v3 session. V3 changes repair coefficients and handshake shares.
 
 All integers are big-endian unless a field says otherwise. `||` is
 concatenation. "The password" is the secret the two ends are configured with.
@@ -48,8 +44,10 @@ psk = Argon2id(password, salt = "tsubasa-psk-v1" || 0x00 0x00,
                time = 3, memory = 64 MiB, parallelism = 4, length = 32)
 ```
 
-These are the second recommended parameters of RFC 9106. The salt is fixed:
-the two ends share a password and nothing else. A server may hold several
+These are the second recommended parameters of RFC 9106. For a credential
+`v3$<32 hex digits>$<password>`, decode the hex as the 16-byte Argon2id salt
+and use only the password suffix as input. Generate a fresh random salt per
+tenant. Plain passwords retain the fixed salt above. A server may hold several
 passwords, one per client; everything below is then per password, and a
 handshake is accepted under whichever key authenticates it.
 
@@ -119,7 +117,7 @@ say by the padding. A field of a type an end does not know is skipped.
 The responder chooses the highest version both speak. A capability is in use
 on a session when both ends announced it.
 
-Version 2 defines these capabilities:
+Version 3 defines these capabilities:
 
 | bit | name | meaning |
 |---|---|---|
@@ -272,8 +270,7 @@ the encryption, so an observer sees only the packet's length.
 | 0x15 | short FECDATA | `generation u16 \| index u8 \| inner frame` |
 | 0x16 | short FECREPAIR | `generation u16 \| k-1 u8 \| which u8 \| coded` |
 
-A receiver ignores a frame whose type it does not know, and takes the fields
-behind it all the same. (0x06, 0x09, 0x0A, 0x0B and 0x10 were frames of
+A receiver discards an unknown frame and its trailing fields together. (0x06, 0x09, 0x0A, 0x0B and 0x10 were frames of
 version 1, and are not used; 0x11 and 0x12 have no meaning yet.)
 
 ### 5.1 Application data
@@ -412,6 +409,13 @@ byte by byte in GF(256) with the polynomial x⁸+x⁴+x³+x²+1 (0x11D), and the
 coefficients come from the repair's `seed`:
 
 ```
+if k + seed < 256:
+    c[i] = inverse(i XOR (k + seed)) for 0 <= i < k
+    return c
+z = seed                                 as a 64-bit integer
+z ^= z >> 33; z *= 0xff51afd7ed558ccd
+z ^= z >> 33; z *= 0xc4ceb9fe1a85ec53
+seed = low32(z XOR (z >> 33))
 s = (seed << 1) | 1                      as a 64-bit integer
 for i in 0 .. k-1:
     s ^= s << 13;  s ^= s >> 7;  s ^= s << 17        (64-bit, wrapping)
@@ -542,14 +546,7 @@ tokens it has sent. A client's tokens, one after another, count up in the last
 byte. A session with bit 5, where a token is a channel, has no short STREAM.
 
 A short FECREPAIR has in place of the seed which of its generation's repairs it is,
-from 0. The seed is then the low 32 bits of `z`, in 64-bit arithmetic that wraps:
-
-```
-z = generation << 32 | which
-z ^= z >> 33;  z *= 0xff51afd7ed558ccd
-z ^= z >> 33;  z *= 0xc4ceb9fe1a85ec53
-z ^= z >> 33
-```
+from 0. The seed equals that index.
 
 The source in a symbol (5.5) is the frame as it goes behind the FECDATA's header,
 in whichever form.
@@ -586,7 +583,7 @@ and sent as KEM frames, each padded so that the packet is from 128 to 280
 bytes, the length drawn for each frame as for a handshake datagram (3).
 The pieces are the sources of one generation exactly as in 5.5 (so a repair's
 symbol is 91 bytes) and travel with repairs, so that any 14, or 13, frames
-that arrive rebuild the whole.
+with distinct indices rebuild the whole within the Cauchy range.
 
 | kind | sent by | meaning |
 |---|---|---|
@@ -718,7 +715,7 @@ are the browser's, and sends it as the browser does: two datagrams of 1250
 bytes, an 8-byte destination connection ID and no source connection ID.
 
 - The key share for group `0x11ec` (X25519MLKEM768) is `ek || ephC`, and the
-  key share for X25519 is `ephC` again.
+  standalone X25519 share and ECH enc are independent fresh X25519 public keys.
 - The `encrypted_client_hello` extension has its outer form: type 0, KDF 1,
   AEAD 1, a configuration id, an encapsulated key of 32 bytes and a payload.
   The payload is `nonce || sealed` and is 144, 176, 208 or 240 bytes long,
@@ -951,7 +948,7 @@ Nothing goes again under its old sequence number. An initiator that is not
 answered sends the hello's segments again as new ones, and a responder that sees
 a hello it has answered sends the answer again. Further paths open as in 8.6.
 
-## 10. What version 2 does not promise
+## 10. What version 3 does not promise
 
 - Confidentiality of the fact that two hosts are talking, or of how much.
 - That the handshake's construction has been reviewed by cryptographers

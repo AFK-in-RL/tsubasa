@@ -249,10 +249,12 @@ func (i *HybridInitiator) Finish(r *HybridReply) (*Session, error) {
 		return nil, err
 	}
 	dh, err := i.priv.ECDH(peer)
+	defer clear(dh)
 	if err != nil {
 		return nil, err
 	}
 	shared, err := i.dk.Decapsulate(r.KEMCipher)
+	defer clear(shared)
 	if err != nil {
 		return nil, ErrAuth
 	}
@@ -348,10 +350,12 @@ func (r *Responder) acceptHybrid(in *HybridInit, only int, replyLen int) (reply 
 		return nil, nil, 0, nil, err
 	}
 	dh, err := priv.ECDH(peer)
+	defer clear(dh)
 	if err != nil {
 		return nil, nil, 0, nil, err
 	}
 	shared, ct := ek.Encapsulate()
+	defer clear(shared)
 	sid := randSessionID()
 	sess, err := hybridSession(psk, dh, in.X25519, ephS, sid, false, version, r.caps, peerCaps, shared, in.KEMKey, ct)
 	if err != nil {

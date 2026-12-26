@@ -327,3 +327,21 @@ func TestPeersAreValidated(t *testing.T) {
 		t.Error("a client started with no key of its own")
 	}
 }
+
+func TestTrialSubnetQuota(t *testing.T) {
+	for _, pair := range [][2]string{{"192.0.2.1", "192.0.2.200"}, {"2001:db8:1::1", "2001:db8:1:abcd::2"}} {
+		var g trialGate
+		now := time.Now()
+		a, b := netip.MustParseAddr(pair[0]), netip.MustParseAddr(pair[1])
+		if !g.open(now, a) {
+			t.Fatal("initial trial denied")
+		}
+		g.spent(trialBudget/4, now, a)
+		if g.open(now, b) || g.credit <= 0 {
+			t.Fatal("subnet did not stop before global budget")
+		}
+		if !g.open(now.Add(time.Second), b) {
+			t.Fatal("quota did not replenish")
+		}
+	}
+}

@@ -3,7 +3,6 @@
 package mimic
 
 import (
-	"bytes"
 	"encoding/binary"
 	"errors"
 	"fmt"
@@ -116,7 +115,7 @@ func appendRecord(b []byte, typ byte, version uint16, body []byte) []byte {
 
 // hybridInitOf reads the hybrid init a ClientHello carries and the cipher suite
 // a server answers it with. ok is false for a hello that is not one of this
-// build's: no hybrid key share beside an X25519 one with the same key, or a
+// build's: no hybrid key share beside an X25519 one of its own, or a
 // placeholder of a length a browser's never has.
 func hybridInitOf(ch *ClientHello) (init *crypto.HybridInit, suite uint16, ok bool) {
 	if _, ok := ChooseGroup(ch); !ok {
@@ -131,8 +130,8 @@ func hybridInitOf(ch *ClientHello) (init *crypto.HybridInit, suite uint16, ok bo
 		return nil, 0, false
 	}
 	share, _ := hybridShareOf(ch) // ChooseGroup found it
-	x, ok := x25519ShareOf(ch)
-	if !ok || !bytes.Equal(x, share[crypto.HybridKEMKeySize:]) {
+	x := share[crypto.HybridKEMKeySize:]
+	if _, ok := x25519ShareOf(ch); !ok {
 		return nil, 0, false
 	}
 	return &crypto.HybridInit{

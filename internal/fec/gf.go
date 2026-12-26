@@ -187,10 +187,24 @@ func scale(v []byte, c byte) {
 // seeds are dependent over GF(2) are dependent equations, and no more than 33
 // seeds can be independent: a generation that needs more repairs than that
 // never decodes, and one that needs a score of them decodes only if its seeds
-// happen to be independent. Seeds spread by a hash (RepairSeed) make the
+// happen to be independent. Seeds spread by a hash make the
 // latter likely; mixed (splitmix64), which peers must agree to use, removes
 // the limit.
 func fillCoeffs(dst []byte, seed uint32, mixed bool) {
+	// Cauchy rows over disjoint field elements [0,k) and [k,256).
+	// Beyond the field limit use the existing mixed fountain code.
+	if len(dst) < 256 && seed < uint32(256-len(dst)) {
+		y := byte(len(dst) + int(seed))
+		for i := range dst {
+			dst[i] = ginv(byte(i) ^ y)
+		}
+		return
+	}
+	// Spread consecutive row numbers before seeding the fallback generator.
+	z := uint64(seed)
+	z = (z ^ z>>33) * 0xff51afd7ed558ccd
+	z = (z ^ z>>33) * 0xc4ceb9fe1a85ec53
+	seed = uint32(z ^ z>>33)
 	if mixed {
 		fillCoeffsMixed(dst, seed)
 		return

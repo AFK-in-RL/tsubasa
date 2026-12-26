@@ -3,6 +3,7 @@
 package mimic
 
 import (
+	"crypto/ecdh"
 	"crypto/rand"
 	"errors"
 	"fmt"
@@ -44,9 +45,18 @@ func ProbeSiteTLS(conn net.Conn, tmpl *Template, serverName string, wait time.Du
 		return st, err
 	}
 	var random [32]byte
-	sessionID, enc, cfg := make([]byte, 32), make([]byte, 32), make([]byte, 1)
+	standalone, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return st, err
+	}
+	echKey, err := ecdh.X25519().GenerateKey(rand.Reader)
+	if err != nil {
+		return st, err
+	}
+	enc := echKey.PublicKey().Bytes()
+	sessionID, cfg := make([]byte, 32), make([]byte, 1)
 	payload := make([]byte, echNonceLen+len(init.Sealed)) // a browser's placeholder: random bytes
-	for _, b := range [][]byte{random[:], sessionID, enc, cfg, payload} {
+	for _, b := range [][]byte{random[:], sessionID, cfg, payload} {
 		if _, err := rand.Read(b); err != nil {
 			return st, err
 		}
@@ -56,7 +66,7 @@ func ProbeSiteTLS(conn net.Conn, tmpl *Template, serverName string, wait time.Du
 		SessionID:  sessionID,
 		ServerName: serverName,
 		HybridKey:  append(append([]byte(nil), init.KEMKey...), init.X25519...),
-		X25519Key:  init.X25519,
+		X25519Key:  standalone.PublicKey().Bytes(),
 		ECHPayload: echBody(cfg[0], enc, payload),
 	})
 	if err != nil {

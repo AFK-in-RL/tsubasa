@@ -237,18 +237,8 @@ func symbolSize(src [][]byte) int {
 	return E
 }
 
-// RepairSeed is the coefficient seed of repair r of a generation (a Block's is 0): a hash of
-// the two, distinct for distinct r within a generation but in no arithmetic
-// progression, whose members are far from independent over GF(2) -- what
-// genCoeffs needs of its seeds (see there). The seed travels with the repair, or r does: a
-// decoder is given the seed, and takes whatever an encoder chose.
-func RepairSeed(gen uint32, r int) uint32 {
-	z := uint64(gen)<<32 | uint64(uint32(r))
-	z = (z ^ z>>33) * 0xff51afd7ed558ccd
-	z = (z ^ z>>33) * 0xc4ceb9fe1a85ec53
-	z ^= z >> 33
-	return uint32(z)
-}
+// RepairSeed identifies a row within a generation. Version 3 sends its index.
+func RepairSeed(_ uint32, r int) uint32 { return uint32(r) }
 
 // encodeRepairs builds n repairs of a generation starting at index startR: each
 // is a random linear combination of its sources, length-prefixed and

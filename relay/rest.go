@@ -31,8 +31,8 @@ var ( // tests shorten them
 )
 
 const (
-	keptFor = 24 * time.Hour // the session of a client that comes back, after it was last heard from and where there is room (makeRoom)
-	keysFor = 24 * time.Hour // how old a session gets before a hop makes a new one, and not new flows (hopLoop)
+	keptFor = 24 * time.Hour    // the session of a client that comes back, after it was last heard from and where there is room (makeRoom)
+	keysFor = 150 * time.Second // how old a session gets before a hop makes a new one, and not new flows (hopLoop)
 )
 
 // movement is where a path's packets come from now against where they did.
@@ -102,9 +102,9 @@ const tcpSays = 45 * time.Second
 func (c *Client) beat() time.Duration {
 	switch own := c.keepalive >= 15*time.Second; { // the default, and not one a short-lived translator needs
 	case own && c.cfg.lookQUIC():
-		return flowSays
+		return jittered(flowSays)
 	case own && c.cfg.lookSegments():
-		return tcpSays
+		return jittered(tcpSays)
 	}
 	return jittered(c.keepalive)
 }

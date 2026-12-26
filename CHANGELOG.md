@@ -13,6 +13,32 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 322-dev
+
+**Breaking change.** Wire v3 accepts only v3. Upgrade clients, middle relays
+and servers together. For a staged rollout, run v3 on a separate port and
+keep the previous binaries and configuration for rollback.
+
+- Small FEC generations and ML-KEM fragments use Cauchy repair rows.
+  Handshakes use independent X25519 shares. CLI peers require PQ support.
+  Active clients attempt a fresh handshake about every four minutes by
+  default. Explicit `-hop 0` disables the timer.
+- With `-look` configured on a UDP server, clients must use the look too.
+  Plain UDP remains available on independently configured listeners.
+- For a chain, use `-via` at the client and `-carry-listen` at the exit,
+  with distinct hop and end-to-end credentials. Middle relays now require
+  carriage support on both adjacent hops by default.
+- Issue each tenant a separate credential. The optional salted credential
+  format is documented in [the protocol](PROTOCOL.md). Ordinary passwords
+  still use the legacy salt.
+- Subscription downloads require HTTPS throughout. TCP control requests
+  require the bearer token from the private file logged at startup.
+  Unix control sockets use mode 0600.
+
+The existing look and fake-TCP transports remain. This build does not
+provide native HTTP/3, a unified TLS web listener or asymmetric server
+identity. A holder of a shared password can still impersonate its server.
+
 ## 312.25 — 2026-12-25
 
 Downloads up to twice as fast, pages sooner, and a disguise that keeps to a

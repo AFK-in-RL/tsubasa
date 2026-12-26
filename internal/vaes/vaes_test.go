@@ -100,7 +100,7 @@ func testGCM(t *testing.T) {
 		}
 	}
 	for n := 0; n <= 4700; n++ { // to past two runs of blocks between reductions
-		try(n, n%30)
+		try(n, n%17)
 	}
 	for na := 0; na <= 200; na++ {
 		try(0, na)
@@ -117,25 +117,27 @@ func TestOpenRefuses(t *testing.T) { widths(t, testOpenRefuses) }
 func testOpenRefuses(t *testing.T) {
 	r := rand.New(rand.NewPCG(3, 3))
 	g, _ := NewGCM(fill(r, make([]byte, 32)))
-	for _, n := range []int{0, 1, 16, 63, 64, 255, 256, 300, 600} {
-		nonce, data := fill(r, make([]byte, 12)), fill(r, make([]byte, 20))
-		ct := g.Seal(nil, nonce, fill(r, make([]byte, n)), data)
-		for _, b := range [][]byte{ct, nonce, data} {
-			for i := 0; i < 8*len(b); i++ {
-				b[i/8] ^= 1 << (i % 8)
-				out := bytes.Repeat([]byte{0xa5}, n)
-				if got, err := g.Open(out[:0], nonce, ct, data); err == nil || got != nil {
-					t.Fatalf("%d bytes: opened with bit %d changed", n, i)
+	for _, aad := range []int{0, 1, 12, 16, 20} {
+		for _, n := range []int{0, 1, 16, 63, 64, 255, 256, 287, 300, 512, 543, 600, 2016} {
+			nonce, data := fill(r, make([]byte, 12)), fill(r, make([]byte, aad))
+			ct := g.Seal(nil, nonce, fill(r, make([]byte, n)), data)
+			for _, b := range [][]byte{ct, nonce, data} {
+				for i := 0; i < 8*len(b); i++ {
+					b[i/8] ^= 1 << (i % 8)
+					out := bytes.Repeat([]byte{0xa5}, n)
+					if got, err := g.Open(out[:0], nonce, ct, data); err == nil || got != nil {
+						t.Fatalf("%d bytes: opened with bit %d changed", n, i)
+					}
+					if !bytes.Equal(out, make([]byte, n)) {
+						t.Fatalf("%d bytes: left %x after a refusal", n, out)
+					}
+					b[i/8] ^= 1 << (i % 8)
 				}
-				if !bytes.Equal(out, make([]byte, n)) {
-					t.Fatalf("%d bytes: left %x after a refusal", n, out)
-				}
-				b[i/8] ^= 1 << (i % 8)
 			}
-		}
-		for cut := 1; cut <= tagSize && cut <= len(ct); cut++ {
-			if _, err := g.Open(nil, nonce, ct[:len(ct)-cut], data); err == nil {
-				t.Fatalf("%d bytes: opened %d short", n, cut)
+			for cut := 1; cut <= tagSize && cut <= len(ct); cut++ {
+				if _, err := g.Open(nil, nonce, ct[:len(ct)-cut], data); err == nil {
+					t.Fatalf("%d bytes: opened %d short", n, cut)
+				}
 			}
 		}
 	}

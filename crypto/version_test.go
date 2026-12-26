@@ -127,6 +127,7 @@ func TestHandshakeWithNoCommonVersionSaysSo(t *testing.T) {
 		name                   string
 		iMin, iMax, rMin, rMax uint8
 	}{
+		{"v2 client", 2, 2, MinVersion, Version}, {"v2 server", MinVersion, Version, 2, 2},
 		{"initiator too old", 1, 1, 2, 3},
 		{"initiator too new", 4, 6, 1, 3},
 	} {

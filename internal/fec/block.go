@@ -120,7 +120,7 @@ func (b *Block) Repairs(r0, n int) []Repair {
 	for i := range reps {
 		seed := RepairSeed(0, r0+i)
 		dsts[i], cs[i] = buf[i*stride:][:b.e:stride], coeffs.b[i*b.k:][:b.k]
-		fillCoeffsMixed(cs[i], seed)
+		fillCoeffs(cs[i], seed, true)
 		reps[i] = Repair{Seed: seed, Coded: dsts[i]}
 	}
 	if b.syms != nil {

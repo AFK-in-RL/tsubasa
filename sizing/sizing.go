@@ -16,7 +16,10 @@
 // finding (IP total [340,560]) that is wire [312,532].
 package sizing
 
-import "fmt"
+import (
+	"fmt"
+	"math/rand/v2"
+)
 
 // MaxUDPPayload is the largest IPv4 UDP payload that fits in one IP packet:
 // 65535 total bytes minus the 20-byte IPv4 header and 8-byte UDP header.
@@ -125,7 +128,7 @@ func (p Params) Plan(app int) ([]Chunk, error) {
 			return nil, fmt.Errorf("sizing: pad-up impossible, window [%d,%d] reaches MaxWire %d",
 				p.Win.Lo, p.Win.Hi, p.MaxWire)
 		case canPadUp: // Auto or PadUp
-			padPlain := padTargetWire - p.Overhead
+			padPlain := p.padAbove()
 			if padPlain < plain {
 				padPlain = plain
 			}
@@ -180,9 +183,13 @@ func (p Params) split(app int) ([]Chunk, error) {
 // including the empty-payload (app==0) case — so none can slip into the window.
 func (p Params) fragPadTo(plain int) int {
 	if p.inWin(p.Wire(plain)) && p.Win.Hi+1 <= p.MaxWire {
-		if up := (p.Win.Hi + 1) - p.Overhead; up > plain {
+		if up := p.padAbove(); up > plain {
 			return up
 		}
 	}
 	return plain
+}
+
+func (p Params) padAbove() int {
+	return p.Win.Hi + 1 + rand.IntN(min(64, p.MaxWire-p.Win.Hi)) - p.Overhead
 }
