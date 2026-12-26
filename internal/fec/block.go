@@ -110,11 +110,37 @@ func (b *Block) Repair(r int) (seed uint32, coded []byte) {
 // once: each source is read once for as many of them as the kernel adds it
 // into together (Together).
 func (b *Block) Repairs(r0, n int) []Repair {
-	reps := make([]Repair, n)
+	return new(RepairBatch).Fill(b, r0, n)
+}
+
+// RepairBatch owns the aligned output and its descriptors. The zero value
+// is ready to use. Do not copy a batch after first use.
+type RepairBatch struct {
+	buf  []byte
+	reps []Repair
+}
+
+// Fill makes the same repairs as b.Repairs(r0, n). The returned slice and
+// its coded symbols are valid only until the next Fill on this batch.
+func (w *RepairBatch) Fill(b *Block, r0, n int) []Repair {
+	if w.reps == nil || cap(w.reps) < n {
+		w.reps = make([]Repair, n)
+	} else {
+		clear(w.reps[n:cap(w.reps)]) // drop references to a previous buffer
+		w.reps = w.reps[:n]
+	}
+	reps := w.reps
 	rows := make([][]byte, 2*n)
 	dsts, cs := rows[:n:n], rows[n:]
 	stride := wide(b.e)
-	buf := wideBuf(n * stride)
+	size := n * stride
+	if cap(w.buf) < size {
+		w.buf = wideBuf(size)
+	} else {
+		w.buf = w.buf[:size]
+		clear(w.buf) // the kernels add into the destinations, including padding
+	}
+	buf := w.buf
 	coeffs := scratch(n * b.k)
 	defer coeffs.release()
 	for i := range reps {
@@ -129,7 +155,7 @@ func (b *Block) Repairs(r0, n int) []Repair {
 	for _, l := range b.lens {
 		sumBy(dsts, b.src, cs, wide(l+symLenHdr), l)
 	}
-	return reps
+	return reps[:n:n]
 }
 
 // Together is how many repairs of a Block are best made at once: as many as

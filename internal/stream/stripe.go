@@ -290,6 +290,8 @@ type stripe struct {
 	nextR int          // the next repair's index
 	ready []fec.Repair // repairs made ahead of their sending, the next first
 
+	batch *fec.RepairBatch // owns ready until the last symbol has been copied or discarded
+
 	fly    int // packets of it on their way: numbered at or above the settled mark of the report that last spoke of it
 	must   int // packets of it with something that has to arrive
 	repFly int // repairs on their way, likewise
@@ -569,6 +571,7 @@ func (c *Conn) halve(s *stripe) {
 			p.b, p.own = s.block.Source(i), 0
 		}
 	}
+	s.batch = nil
 	s.uncut, s.block, s.ready, s.repGot = false, nil, nil, 0
 	s.reps, s.repFly, s.rBytes = nil, 0, 0
 }
@@ -794,6 +797,7 @@ func (c *Conn) stripeDone(s *stripe) {
 	c.live--
 	s.aim, s.poke = 0, 0
 	c.stripeFree(s)
+	s.batch = nil
 	s.members, s.reps, s.block, s.ready = nil, nil, nil, nil
 }
 
@@ -883,7 +887,12 @@ func (c *Conn) stripeRepair(s *stripe) (nth int, sym []byte) {
 		c.repaired++
 	}
 	if len(s.ready) == 0 {
-		s.ready = s.block.Repairs(s.nextR, c.stripeDue(s))
+		// Other stripes may still have repairs waiting. Only borrow a spent batch.
+		s.batch, c.spareRepair = c.spareRepair, nil
+		if s.batch == nil {
+			s.batch = new(fec.RepairBatch)
+		}
+		s.ready = s.batch.Fill(s.block, s.nextR, c.stripeDue(s))
 	}
 	nth, sym = s.nextR, s.ready[0].Coded
 	s.ready = s.ready[1:]
