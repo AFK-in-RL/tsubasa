@@ -14,7 +14,8 @@ import (
 func TestRecoveryPivotOrder(t *testing.T) {
 	basis := [][]byte{{1, 1, 1}, {0, 0, 1}, {0, 1, 0}}
 	ops := [][]byte{{1, 0, 0}, {1, 1, 0}, {0, 1, 1}}
-	got := inverse(basis, ops, []int{0, 2, 1})
+	got := make([][]byte, 3)
+	inverse(got, basis, ops, []int{0, 2, 1})
 	want := [][]byte{{0, 0, 1}, {0, 1, 1}, {1, 1, 0}}
 	for i := range want {
 		if !bytes.Equal(got[i], want[i]) {
@@ -26,7 +27,7 @@ func TestRecoveryPivotOrder(t *testing.T) {
 // A stream stripe loses both halves of a packet together. Make the
 // repairs outside the timed loop and check that exactly 2*lost suffice.
 func BenchmarkRebuildStripe(b *testing.B) {
-	for _, tc := range [][2]int{{64, 1}, {64, 19}, {128, 38}, {256, 77}, {256, 102}} {
+	for _, tc := range [][2]int{{64, 1}, {64, 19}, {128, 38}, {256, 5}, {256, 26}, {256, 77}, {256, 102}} {
 		n, lost := tc[0], tc[1]
 		b.Run(fmt.Sprintf("packets=%d/lost=%d", n, lost), func(b *testing.B) {
 			rng := rand.New(rand.NewSource(47))
@@ -42,7 +43,12 @@ func BenchmarkRebuildStripe(b *testing.B) {
 			block := NewBlock(src)
 			repairs := block.Repairs(0, 2*lost)
 			e := block.E()
-			got := Rebuild(have, repairs, e)
+			got := make(map[int][]byte, 2*lost)
+			if !Rebuild(have, repairs, e, func(i int, p []byte) {
+				got[i] = append([]byte(nil), p...)
+			}) {
+				b.Fatal("rebuild failed")
+			}
 			for i, p := range have {
 				if p == nil && !bytes.Equal(got[i], src[i]) {
 					b.Fatalf("source %d not recovered", i)
@@ -50,7 +56,7 @@ func BenchmarkRebuildStripe(b *testing.B) {
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				Rebuild(have, repairs, e)
+				Rebuild(have, repairs, e, func(int, []byte) {})
 			}
 		})
 	}
@@ -76,15 +82,16 @@ func BenchmarkRebuildEach(b *testing.B) {
 			block := NewBlock(src)
 			repairs := block.Repairs(0, 2*lost)
 			e := block.E()
-			got := Rebuild(have, repairs, e)
-			for i, p := range have {
-				if p == nil && !bytes.Equal(got[i], src[i]) {
+			if !Rebuild(have, repairs, e, func(i int, p []byte) {
+				if !bytes.Equal(p, src[i]) {
 					b.Fatalf("source %d not recovered", i)
 				}
+			}) {
+				b.Fatal("not recovered")
 			}
 			b.ReportAllocs()
 			for b.Loop() {
-				Rebuild(have, repairs, e)
+				Rebuild(have, repairs, e, func(int, []byte) {})
 			}
 		})
 	}

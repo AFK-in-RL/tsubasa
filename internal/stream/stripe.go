@@ -1308,17 +1308,16 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 	for i, r := range set.repairs {
 		reps[i] = fec.Repair{Seed: r.seed, Coded: r.coded}
 	}
-	got := fec.Rebuild(halves, reps, set.e)
-	if got == nil {
-		return // the repairs so far were not all independent: the next may complete them
-	}
-	var rebuilt [][]byte
-	for i, b := range have {
-		if b == nil && set.uncut {
-			rebuilt = append(rebuilt, append([]byte(nil), got[i]...))
-		} else if b == nil {
-			rebuilt = append(rebuilt, append(append([]byte(nil), got[2*i]...), got[2*i+1]...))
+	rebuilt := make([][]byte, 0, missing)
+	ok := fec.Rebuild(halves, reps, set.e, func(i int, piece []byte) { // a packet's come one behind the other
+		if i%cut == 0 {
+			rebuilt = append(rebuilt, make([]byte, 0, cut*len(piece)))
 		}
+		b := &rebuilt[len(rebuilt)-1]
+		*b = append(*b, piece...)
+	})
+	if !ok {
+		return // the repairs so far were not all independent: the next may complete them
 	}
 	c.repairsOver += uint64(len(set.repairs) - cut*missing)
 	c.setWhole(set)
