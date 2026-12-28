@@ -5,3 +5,5 @@
 package fec
 
 func amxKernels() []kernel { return nil }
+
+func sumAMX(dsts, srcs, coeffs [][]byte, at, n int) { panic("fec: no AMX") }
