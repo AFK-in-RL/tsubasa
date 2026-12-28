@@ -389,6 +389,79 @@ func TestRepairsAreTheFieldsSums(t *testing.T) {
 	})
 }
 
+// Block repairs and Rebuild match the field across every kernel at column
+// boundaries (exact 64/128 multiples, overlap thresholds, unaligned tails)
+// and across 32-source chunk boundaries.
+func TestBlockAndRebuildMatchField(t *testing.T) {
+	rng := rand.New(rand.NewSource(29))
+	with(t, func(name string) {
+		for _, l := range []int{64, 96, 128, 192, 255} {
+			for _, k := range []int{5, 32, 33, 65} {
+				src := make([][]byte, k)
+				for i := range src {
+					b := make([]byte, l+17)
+					rng.Read(b)
+					src[i] = b[:l]
+				}
+				blk := NewBlock(src)
+				var all []Repair
+				for _, n := range []int{4, 3, 1} {
+					reps := blk.Repairs(len(all), n)
+					for i, rep := range reps {
+						want := make([]byte, blk.E())
+						f := coeffsFor(rep.Seed, k, true)
+						for j, sym := range padded(src, blk.E()) {
+							for x, v := range sym {
+								want[x] ^= product(f[j], v)
+							}
+						}
+						if !bytes.Equal(rep.Coded, want) {
+							t.Fatalf("%s k=%d l=%d n=%d rep=%d: coded differs", name, k, l, n, i)
+						}
+						all = append(all, Repair{Seed: rep.Seed, Coded: append([]byte(nil), rep.Coded...)})
+					}
+				}
+				have := append([][]byte(nil), src...)
+				miss := []int{0, k / 3, k / 2, k - 1}
+				for _, idx := range miss {
+					have[idx] = nil
+				}
+				got := make(map[int][]byte, len(miss))
+				if !Rebuild(have, all, blk.E(), func(idx int, sym []byte) { got[idx] = append([]byte(nil), sym...) }) {
+					t.Fatalf("%s k=%d l=%d: Rebuild failed", name, k, l)
+				}
+				for _, idx := range miss {
+					if !bytes.Equal(got[idx], src[idx]) {
+						t.Fatalf("%s k=%d l=%d: rebuilt source %d differs", name, k, l, idx)
+					}
+				}
+			}
+		}
+	})
+}
+
+func BenchmarkBlockRepairs(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		k    int
+	}{{"64x1398", 64}, {"256x1398", 256}} {
+		b.Run(tc.name, func(b *testing.B) {
+			rng := rand.New(rand.NewSource(29))
+			src := make([][]byte, tc.k)
+			for i := range src {
+				src[i] = make([]byte, 1398)
+				rng.Read(src[i])
+			}
+			blk := NewBlock(src)
+			blk.Repairs(0, 4)
+			b.ReportAllocs()
+			for b.Loop() {
+				blk.Repairs(0, 4)
+			}
+		})
+	}
+}
+
 // coeffsFor returns the coefficient row of a repair under either scheme.
 func coeffsFor(seed uint32, n int, mixed bool) []byte {
 	out := make([]byte, n)
