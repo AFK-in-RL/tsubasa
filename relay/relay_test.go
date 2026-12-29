@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"sync"
 	"testing"
 	"time"
 
@@ -103,6 +104,135 @@ func TestRelayEchoEndToEnd(t *testing.T) {
 		}
 		if !bytes.Equal(got[:r], msg) {
 			t.Fatalf("n=%d echo mismatch: got %d bytes", n, r)
+		}
+	}
+}
+
+type testWire struct {
+	ch     chan []byte
+	repeat []byte
+	closed chan struct{}
+	once   sync.Once
+}
+
+func newTestWire(buf int, repeat []byte) *testWire {
+	var ch chan []byte
+	if buf > 0 {
+		ch = make(chan []byte, buf)
+	}
+	return &testWire{ch: ch, repeat: repeat, closed: make(chan struct{})}
+}
+
+func (w *testWire) Read(p []byte) (int, error) {
+	if w.repeat != nil {
+		select {
+		case <-w.closed:
+			return 0, net.ErrClosed
+		default:
+			return copy(p, w.repeat), nil
+		}
+	}
+	select {
+	case b := <-w.ch:
+		return copy(p, b), nil
+	case <-w.closed:
+		return 0, net.ErrClosed
+	}
+}
+
+func (w *testWire) Write(p []byte) (int, error)       { return len(p), nil }
+func (w *testWire) SetReadDeadline(t time.Time) error { return nil }
+func (w *testWire) Close() error                      { w.once.Do(func() { close(w.closed) }); return nil }
+
+func TestMultiWireFanRead(t *testing.T) {
+	p0 := bytes.Repeat([]byte{0xaa}, 1200)
+	p1 := bytes.Repeat([]byte{0xbb}, 700)
+	buf := make([]byte, maxDatagram)
+
+	// Verify take copies both full and truncated payloads.
+	var standalone multiWire
+	raw := make([]byte, maxDatagram)
+	copy(raw, p1)
+	if got := standalone.take(buf, multiRead{bp: &raw, n: len(p1)}); got != len(p1) || !bytes.Equal(buf[:got], p1) {
+		t.Fatalf("take = %d bytes, want %d", got, len(p1))
+	}
+	rawShort := make([]byte, maxDatagram)
+	copy(rawShort, p1)
+	short := make([]byte, 32)
+	if got := standalone.take(short, multiRead{bp: &rawShort, n: len(p1)}); got != len(short) || !bytes.Equal(short, p1[:len(short)]) {
+		t.Fatalf("truncated take = %d bytes, want %d", got, len(short))
+	}
+
+	w0, w1 := newTestWire(8, nil), newTestWire(8, nil)
+	mw := newMultiWire(w0, []wireConn{w1})
+	defer mw.Close()
+
+	w0.ch <- p0
+	w1.ch <- p1
+
+	seen := [2]bool{}
+	for range 2 {
+		n, err := mw.Read(buf)
+		if err != nil {
+			t.Fatalf("Read: %v", err)
+		}
+		switch {
+		case n == len(p0) && bytes.Equal(buf[:n], p0):
+			seen[0] = true
+		case n == len(p1) && bytes.Equal(buf[:n], p1):
+			seen[1] = true
+		default:
+			t.Fatalf("unexpected payload of %d bytes", n)
+		}
+	}
+	if !seen[0] || !seen[1] {
+		t.Fatalf("expected packets from both paths, got %v", seen)
+	}
+	if err := mw.Close(); err != nil {
+		t.Fatalf("Close: %v", err)
+	}
+}
+
+func BenchmarkMultiWireFanRead(b *testing.B) {
+	src := bytes.Repeat([]byte{0x55}, 1400)
+	w0, w1 := newTestWire(0, src), newTestWire(0, src)
+	mw := newMultiWire(w0, []wireConn{w1})
+	defer mw.Close()
+
+	dst := make([]byte, maxDatagram)
+	for range 512 {
+		if _, err := mw.Read(dst); err != nil {
+			b.Fatalf("warmup Read: %v", err)
+		}
+	}
+
+	b.ReportAllocs()
+	for b.Loop() {
+		got, err := mw.Read(dst)
+		if err != nil || got != len(src) {
+			b.Fatalf("Read: got %d err %v", got, err)
+		}
+	}
+}
+
+func BenchmarkMultiWireTake(b *testing.B) {
+	w0, w1 := newTestWire(1, nil), newTestWire(1, nil)
+	mw := newMultiWire(w0, []wireConn{w1})
+	defer mw.Close()
+
+	dst := make([]byte, maxDatagram)
+	src := bytes.Repeat([]byte{0x55}, 1400)
+	bp := multiReadPool.Get().(*[]byte)
+	multiReadPool.Put(bp)
+
+	b.ReportAllocs()
+	for b.Loop() {
+		bp := multiReadPool.Get().(*[]byte)
+		n := copy(*bp, src)
+		mw.in <- multiRead{bp, n}
+		got, err := mw.Read(dst)
+		if err != nil || got != n {
+			b.Fatalf("Read: got %d err %v", got, err)
 		}
 	}
 }
