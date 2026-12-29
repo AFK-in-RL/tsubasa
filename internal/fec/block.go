@@ -19,10 +19,13 @@ import (
 type Block struct {
 	k, e int
 	syms [][]byte // each source, its length before it, padded with zeros to e bytes
-	// Or, with a kernel that adds sources where they are and as few lengths
-	// among them as it is given (lengths), the sources themselves.
-	src  [][]byte
-	lens []int
+	// Or, with a kernel that adds sources where they are, the sources
+	// themselves: up to four frequent lengths in lens (sumBy), and any
+	// remaining non-empty sources added individually (addSymbol).
+	src   [][]byte
+	lens  [4]int
+	nlens int
+	rest  bool
 	// What the last repairs were made in, and the next are (Repairs).
 	reps []Repair
 	rows [][]byte
@@ -78,13 +81,63 @@ func layOut(all []byte, src [][]byte, e int) [][]byte {
 func NewBlock(src [][]byte) *Block {
 	b := &Block{k: len(src), e: symbolSize(src)}
 	if best != nil && best.group > 0 {
-		if lens, rest := lengths(src, b.e); !rest {
-			b.src, b.lens = src, lens
-			return b
-		}
+		b.src = src
+		b.lens, b.nlens, b.rest = blockLengths(src)
+		return b
 	}
 	b.syms = padded(src, b.e)
 	return b
+}
+
+// blockLengths picks up to four frequent non-empty source lengths on the stack
+// (Misra-Gries), and reports whether any non-empty source falls outside them.
+func blockLengths(src [][]byte) (seen [4]int, n int, rest bool) {
+	var cnt [4]int
+	for _, p := range src {
+		l := len(p)
+		if l == 0 {
+			continue
+		}
+		hit := false
+		for t := range n {
+			if seen[t] == l {
+				cnt[t]++
+				hit = true
+				break
+			}
+		}
+		if hit {
+			continue
+		}
+		if n < len(seen) {
+			seen[n], cnt[n] = l, 1
+			n++
+			continue
+		}
+		rest = true
+		slot := -1
+		for t := range cnt {
+			if cnt[t] == 0 {
+				slot = t
+				break
+			}
+		}
+		if slot >= 0 {
+			seen[slot], cnt[slot] = l, 1
+		} else {
+			for t := range cnt {
+				cnt[t]--
+			}
+		}
+	}
+	w := 0
+	for t := range n {
+		if cnt[t] > 0 {
+			seen[w] = seen[t]
+			w++
+		}
+	}
+	return seen, w, rest
 }
 
 // Source is source i of the block, as it was given.
@@ -135,9 +188,20 @@ func (b *Block) Repairs(r0, n int) []Repair {
 	}
 	if b.syms != nil {
 		addSum(dsts, b.syms, cs)
+		return reps
 	}
-	for _, l := range b.lens {
+	lens := b.lens[:b.nlens]
+	for _, l := range lens {
 		sumBy(dsts, b.src, cs, wide(l+symLenHdr), l)
+	}
+	if b.rest {
+		for i, s := range b.src {
+			if len(s) > 0 && !slices.Contains(lens, len(s)) {
+				for j, dst := range dsts {
+					addSymbol(dst, s, cs[j][i])
+				}
+			}
+		}
 	}
 	return reps
 }

@@ -5,6 +5,7 @@ package fec
 import (
 	"bytes"
 	"math/rand"
+	"slices"
 	"testing"
 )
 
@@ -430,4 +431,263 @@ func product(c, x byte) byte {
 		return 0
 	}
 	return gfExp[int(gfLog[c])+int(gfLog[x])]
+}
+
+// A Block's repairs are what the field makes of its sources with every kernel,
+// including when more than four distinct source lengths are present.
+func TestBlockRepairsAreTheFieldsSums(t *testing.T) {
+	rng := rand.New(rand.NewSource(19))
+	distinct32 := make([]int, 32)
+	for i := range distinct32 {
+		distinct32[i] = 17 + i*37
+	}
+	distinct32PlusDom := append(append([]int(nil), distinct32...),
+		1302, 1302, 1302, 1302, 1302, 1302, 1302, 1302)
+	fourDomPlus6Outliers := []int{
+		1302, 700, 64, 5, 1302, 700, 64, 5, 1302, 700, 64, 5,
+		11, 22, 33, 44, 55, 66,
+	}
+
+	// Check blockLengths invariants across 0, 1, 4, 5, >4 outliers, and 32 distinct lengths.
+	for _, tc := range []struct {
+		name     string
+		lens     []int
+		wantRest bool
+		wantN    int // >=0 checks exact n; -1 checks 0 <= n <= 4
+	}{
+		{"empty", nil, false, 0},
+		{"all_zero", []int{0, 0, 0}, false, 0},
+		{"one_len", []int{1302, 0, 1302}, false, 1},
+		{"four_lens", []int{1302, 700, 64, 5, 700, 0}, false, 4},
+		{"five_equal", []int{10, 20, 30, 40, 50}, true, 0},
+		{"five_rare_first", []int{1, 2, 3, 4, 1302, 1302, 1302}, true, -1},
+		{"four_dom_plus_6_outliers", fourDomPlus6Outliers, true, -1},
+		{"32_distinct", distinct32, true, -1},
+		{"32_distinct_plus_dom", distinct32PlusDom, true, -1},
+	} {
+		src := make([][]byte, len(tc.lens))
+		for i, l := range tc.lens {
+			src[i] = make([]byte, l)
+		}
+		seen, n, rest := blockLengths(src)
+		if rest != tc.wantRest {
+			t.Fatalf("%s: blockLengths rest = %v, want %v", tc.name, rest, tc.wantRest)
+		}
+		if tc.wantN >= 0 && n != tc.wantN || n < 0 || n > len(seen) {
+			t.Fatalf("%s: blockLengths n = %d, want %d", tc.name, n, tc.wantN)
+		}
+		for i := range n {
+			if seen[i] <= 0 {
+				t.Fatalf("%s: blockLengths seen[%d] = %d, want > 0", tc.name, i, seen[i])
+			}
+			for j := i + 1; j < n; j++ {
+				if seen[i] == seen[j] {
+					t.Fatalf("%s: duplicate length %d in %v", tc.name, seen[i], seen[:n])
+				}
+			}
+		}
+		if !rest {
+			for _, l := range tc.lens {
+				if l > 0 && !slices.Contains(seen[:n], l) {
+					t.Fatalf("%s: rest=false missed length %d in %v", tc.name, l, seen[:n])
+				}
+			}
+		}
+	}
+
+	refRepair := func(syms [][]byte, seed uint32, e int) []byte {
+		want := make([]byte, e)
+		f := coeffsFor(seed, len(syms), true)
+		for j, sym := range syms {
+			for x, v := range sym {
+				want[x] ^= product(f[j], v)
+			}
+		}
+		return want
+	}
+
+	with(t, func(name string) {
+		cases := []struct {
+			lens     []int
+			ks       []int
+			exactCap bool
+			rebuild  bool
+		}{
+			{[]int{1302}, []int{0, 1, 2, 5, 33}, false, false},
+			{[]int{0}, []int{1, 5}, false, false},
+			{[]int{1302, 0}, []int{2, 5}, false, false},
+			{[]int{1302, 700, 64, 5}, []int{4, 12}, true, true},
+			{[]int{5, 700, 1302, 1301, 64, 62, 1}, []int{5, 33}, false, false},
+			{[]int{1, 2, 3, 4, 1302, 1302, 1302, 1302, 1302, 1302}, []int{5, 16}, false, true},
+			{fourDomPlus6Outliers, []int{len(fourDomPlus6Outliers)}, false, true},
+			{distinct32, []int{32}, true, true},
+			{distinct32PlusDom, []int{len(distinct32PlusDom)}, false, true},
+		}
+		for _, tc := range cases {
+			for _, k := range tc.ks {
+				src := make([][]byte, k)
+				orig := make([][]byte, k)
+				for i := range src {
+					l := tc.lens[i%len(tc.lens)]
+					if tc.exactCap {
+						b := make([]byte, l)
+						rng.Read(b)
+						src[i] = b
+					} else {
+						b := make([]byte, 1400)
+						rng.Read(b)
+						src[i] = b[:l] // others' bytes after it, as in a buffer used again
+					}
+					orig[i] = bytes.Clone(src[i])
+				}
+				blk := NewBlock(src)
+				if best != nil && best.group > 0 && blk.Copied() {
+					t.Fatalf("%s, %d sources of %v: Copied() = true, want false", name, k, tc.lens)
+				}
+				for i, s := range src {
+					if !bytes.Equal(blk.Source(i), s) {
+						t.Fatalf("%s, %d sources of %v: Source(%d) mismatch", name, k, tc.lens, i)
+					}
+				}
+				e := blk.E()
+				syms := padded(src, e)
+
+				// Single Repair returns an independent clone across subsequent Repairs calls.
+				singleSeed, singleCoded := blk.Repair(77)
+				wantSingle := refRepair(syms, singleSeed, e)
+				if !bytes.Equal(singleCoded, wantSingle) {
+					t.Fatalf("%s, %d sources: Repair(77) differs", name, k)
+				}
+
+				for _, n := range []int{1, 2, 4, 5, 9, 3} {
+					reps := blk.Repairs(n, n)
+					for i, rep := range reps {
+						if want := refRepair(syms, rep.Seed, e); !bytes.Equal(rep.Coded, want) {
+							t.Fatalf("%s, %d sources of %v: repair %d of %d differs", name, k, tc.lens, i, n)
+						}
+					}
+				}
+				if !bytes.Equal(singleCoded, wantSingle) {
+					t.Fatalf("%s, %d sources: Repair(77) buffer overwritten by subsequent Repairs", name, k)
+				}
+
+				// Full-rank Rebuild from a mix of Repairs (cloned across calls) and Repair.
+				if tc.rebuild && k >= 4 {
+					drop := []int{0, 1, k - 2, k - 1}
+					have := make([][]byte, k)
+					copy(have, src)
+					for _, idx := range drop {
+						have[idx] = nil
+					}
+					batch := blk.Repairs(200, len(drop)-1)
+					reps := make([]Repair, 0, len(drop)+2)
+					for _, r := range batch {
+						reps = append(reps, Repair{Seed: r.Seed, Coded: bytes.Clone(r.Coded)})
+					}
+					// Subsequent Repairs overwrites batch's backing memory; cloned reps stay valid.
+					extra := blk.Repairs(300, 2)
+					for _, r := range extra {
+						reps = append(reps, Repair{Seed: r.Seed, Coded: bytes.Clone(r.Coded)})
+					}
+					s, c := blk.Repair(250)
+					reps = append(reps, Repair{Seed: s, Coded: c})
+					got := make(map[int][]byte, len(drop))
+					if !Rebuild(have, reps, e, func(idx int, sym []byte) {
+						got[idx] = bytes.Clone(sym)
+					}) {
+						t.Fatalf("%s, %d sources: full-rank Rebuild returned false", name, k)
+					}
+					if len(got) != len(drop) {
+						t.Fatalf("%s, %d sources: Rebuild emitted %d sources, want %d", name, k, len(got), len(drop))
+					}
+					for _, idx := range drop {
+						if !bytes.Equal(got[idx], orig[idx]) {
+							t.Fatalf("%s, %d sources: Rebuild idx=%d mismatch", name, k, idx)
+						}
+					}
+				}
+
+				for i := range src {
+					if !bytes.Equal(src[i], orig[i]) {
+						t.Fatalf("%s, %d sources: src[%d] mutated", name, k, i)
+					}
+				}
+			}
+		}
+	})
+}
+
+func BenchmarkNewBlockRepairs(b *testing.B) {
+	rng := rand.New(rand.NewSource(42))
+	makeSrc := func(lens []int) [][]byte {
+		src := make([][]byte, len(lens))
+		for i, l := range lens {
+			buf := make([]byte, 1500)
+			rng.Read(buf)
+			src[i] = buf[:l]
+		}
+		return src
+	}
+	// Common 1-length stripe: 256 full-size packets.
+	uniform1 := make([]int, 256)
+	for i := range uniform1 {
+		uniform1[i] = 1410
+	}
+	// Common 4-length stripe: exact 4 distinct lengths (zero-copy on baseline too).
+	four4 := make([]int, 0, 256)
+	for range 226 {
+		four4 = append(four4, 1410)
+	}
+	for range 24 {
+		four4 = append(four4, 1369)
+	}
+	four4 = append(four4, 1396, 1396, 1396, 1396, 1355, 1355)
+
+	// Constructed 6-length stripe sample (256 packets, modeled on a 20%-loss bulk run).
+	bulk6 := make([]int, 0, 256)
+	for range 226 {
+		bulk6 = append(bulk6, 1410)
+	}
+	for range 24 {
+		bulk6 = append(bulk6, 1369)
+	}
+	bulk6 = append(bulk6, 1396, 1396, 1397, 1397, 1355, 1356)
+
+	// Adversarial order: 6 rare packets (4 lengths) at front, then 226x1410 + 24x1369.
+	rareFirst := append([]int{1355, 1356, 1396, 1397, 1396, 1397}, bulk6[:250]...)
+
+	// Halves stripe: 512 half-symbols across 5 lengths.
+	halves5 := make([]int, 0, 512)
+	for range 418 {
+		halves5 = append(halves5, 713)
+	}
+	for range 43 {
+		halves5 = append(halves5, 692, 693)
+	}
+	halves5 = append(halves5, 707, 707, 707, 707, 707, 708, 708, 708)
+
+	for _, tc := range []struct {
+		name    string
+		src     [][]byte
+		batches int
+	}{
+		{"uniform256_1len_4rep", makeSrc(uniform1), 1},
+		{"uniform256_1len_64rep", makeSrc(uniform1), 16},
+		{"fourLens256_4rep", makeSrc(four4), 1},
+		{"fourLens256_64rep", makeSrc(four4), 16},
+		{"bulk256_6lens_4rep", makeSrc(bulk6), 1},
+		{"bulk256_6lens_64rep", makeSrc(bulk6), 16},
+		{"rareFirst256_64rep", makeSrc(rareFirst), 16},
+		{"halves512_5lens_8rep", makeSrc(halves5), 2},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			b.ReportAllocs()
+			for b.Loop() {
+				blk := NewBlock(tc.src)
+				for j := range tc.batches {
+					_ = blk.Repairs(j*4, 4)
+				}
+			}
+		})
+	}
 }
