@@ -5,14 +5,17 @@ package relay
 import (
 	"bytes"
 	"context"
+	"errors"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
+	rstream "github.com/AFK-in-RL/tsubasa/internal/stream"
 	"github.com/AFK-in-RL/tsubasa/link"
 	"github.com/AFK-in-RL/tsubasa/mesh"
 	"github.com/AFK-in-RL/tsubasa/sizing"
@@ -441,4 +444,126 @@ func TestMeshWaysOrder(t *testing.T) {
 		}
 		t.Fatalf("ways() = %v, want %v", label(got), label(want))
 	}
+}
+
+func TestDatagramBatchPartialFallbackNoDup(t *testing.T) {
+	setup := func(t *testing.T) (*Server, *Client, *net.UDPConn, DatagramFlow) {
+		t.Helper()
+		ctx, cancel := context.WithCancel(context.Background())
+		t.Cleanup(cancel)
+		cfg := Config{
+			PSK:     crypto.DerivePSK("datagram batch partial fallback test key"),
+			Streams: true,
+			Win:     sizing.Window{Lo: 312, Hi: 1452},
+			MaxWire: 1452,
+			Policy:  sizing.PadUp,
+			Idle:    30 * time.Second,
+			FEC:     FECConfig{Enabled: true, HARQ: true},
+		}
+		if err := cfg.Validate(); err != nil {
+			t.Fatalf("Validate: %v", err)
+		}
+		target := udpListen(t)
+		t.Cleanup(func() { _ = target.Close() })
+		srvConn := udpListen(t)
+		t.Cleanup(func() { _ = srvConn.Close() })
+		srv := NewServer(srvConn, &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1), Port: 9}, cfg)
+		srv.udpDial = func(_ context.Context, _ string) (net.Conn, error) {
+			return net.DialUDP("udp", nil, target.LocalAddr().(*net.UDPAddr))
+		}
+		go srv.Run(ctx)
+
+		localConn := udpListen(t)
+		t.Cleanup(func() { _ = localConn.Close() })
+		cli := NewClient(localConn, srvConn.LocalAddr().(*net.UDPAddr), cfg, 0)
+		if err := cli.Start(ctx); err != nil {
+			t.Fatalf("client start: %v", err)
+		}
+		flow, err := cli.OpenUDP("example.invalid:1234")
+		if err != nil {
+			t.Fatalf("OpenUDP: %v", err)
+		}
+		t.Cleanup(func() { _ = flow.Close() })
+		return srv, cli, target, flow
+	}
+
+	p0 := bytes.Repeat([]byte("A"), 100) // < Win.Lo: sent directly via tunnel
+	p1 := make([]byte, 400)              // inside [312, 1452]: fails PadUp datagramOf
+	p2 := bytes.Repeat([]byte("C"), 100) // < Win.Lo: delivered via stream fallback
+
+	collectPair := func(t *testing.T, read func(time.Time) ([]byte, error)) {
+		t.Helper()
+		deadline := time.Now().Add(2 * time.Second)
+		got0, got2 := 0, 0
+		for {
+			until := deadline
+			if got0 > 0 && got2 > 0 {
+				if quiet := time.Now().Add(50 * time.Millisecond); quiet.Before(until) {
+					until = quiet
+				}
+			}
+			p, err := read(until)
+			if err != nil {
+				if got0 == 1 && got2 == 1 && errors.Is(err, os.ErrDeadlineExceeded) {
+					return
+				}
+				t.Fatalf("read err=%v (got p0=%d p2=%d)", err, got0, got2)
+			}
+			switch {
+			case bytes.Equal(p, p0):
+				got0++
+			case bytes.Equal(p, p2):
+				got2++
+			default:
+				t.Fatalf("unexpected payload of %d bytes", len(p))
+			}
+			if got0 > 1 || got2 > 1 {
+				t.Fatalf("duplicate delivery: p0=%d p2=%d, want 1 and 1", got0, got2)
+			}
+		}
+	}
+
+	t.Run("padup_client_to_server", func(t *testing.T) {
+		_, cli, target, flow := setup(t)
+		before := cli.inPackets.Load()
+		if err := flow.(*rstream.Stream).SendDatagrams([][]byte{p0, p1, p2}); !errors.Is(err, ErrDatagramTooLarge) {
+			t.Fatalf("SendDatagrams err = %v, want ErrDatagramTooLarge", err)
+		}
+		// Prove p0 was consumed by the direct tunnel path (not full-batch fallback), before any reverse traffic.
+		if delta := cli.inPackets.Load() - before; delta != uint64(len(p0)) {
+			t.Fatalf("cli.inPackets delta = %d, want %d (direct prefix only)", delta, len(p0))
+		}
+		buf := make([]byte, maxDatagram)
+		collectPair(t, func(dl time.Time) ([]byte, error) {
+			_ = target.SetReadDeadline(dl)
+			n, err := target.Read(buf)
+			return buf[:n], err
+		})
+	})
+
+	t.Run("padup_server_to_client", func(t *testing.T) {
+		srv, _, _, flow := setup(t)
+		var srvStream *rstream.Stream
+		for dl := time.Now().Add(2 * time.Second); time.Now().Before(dl) && srvStream == nil; {
+			srv.flowMu.Lock()
+			for f := range srv.flows {
+				srvStream = f.str
+				break
+			}
+			srv.flowMu.Unlock()
+			if srvStream == nil {
+				time.Sleep(5 * time.Millisecond)
+			}
+		}
+		if srvStream == nil {
+			t.Fatal("server UDP flow did not open")
+		}
+		if err := srvStream.SendDatagrams([][]byte{p0, p1, p2}); !errors.Is(err, ErrDatagramTooLarge) {
+			t.Fatalf("server SendDatagrams err = %v, want ErrDatagramTooLarge", err)
+		}
+		collectPair(t, func(dl time.Time) ([]byte, error) {
+			_ = flow.SetReadDeadline(dl)
+			return flow.ReadDatagram()
+		})
+	})
 }

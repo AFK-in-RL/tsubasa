@@ -60,8 +60,9 @@ type Config struct {
 	// is paced and held to the window by the same count.
 	Overhead int
 	// Datagrams, when set, has the tunnel carry datagrams of the stream so numbered as packets
-	// of its own, and says whether it does: the peer hands them to Conn.Datagram.
-	Datagrams func(stream uint64, ps [][]byte) bool
+	// of its own, and says how many from the front of ps it consumed: the peer hands them to
+	// Conn.Datagram.
+	Datagrams func(stream uint64, ps [][]byte) int
 	// Paths appends to room the paths packets may go on now, each with the
 	// tunnel's account of it: the round trip, how much may be on its way, how
 	// fast to send, how much arrives. There is always one. It is read each

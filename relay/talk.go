@@ -448,30 +448,30 @@ func (t *talk) send(path uint8, p []byte, filler bool) error {
 	return nil
 }
 
-func (t *talk) sendDatagrams(stream uint64, ps [][]byte) bool {
+func (t *talk) sendDatagrams(stream uint64, ps [][]byte) int {
 	s := t.on.Load()
 	if s == nil {
-		return true // there is no way to it
+		return len(ps) // there is no way to it
 	}
+	var n int
 	if s.datagrams != nil {
-		if !s.datagrams(t.token, stream, ps) {
-			return false
-		}
+		n = s.datagrams(t.token, stream, ps)
 	} else {
 		for _, p := range ps {
 			wires, ok := t.x.cfg.datagramOf(s.link, t.token, stream, p)
 			if !ok {
-				return false
+				break
 			}
 			for _, w := range wires {
 				s.send(w)
 			}
+			n++
 		}
 	}
-	for _, p := range ps {
+	for _, p := range ps[:n] {
 		t.up.Add(uint64(len(p)))
 	}
-	return true
+	return n
 }
 
 // sendAll is rstream.Config.SendBatch. It may be called beside send.

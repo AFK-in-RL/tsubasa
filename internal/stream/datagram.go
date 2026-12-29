@@ -67,11 +67,16 @@ func (s *Stream) SendDatagrams(ps [][]byte) error {
 	if gone {
 		return net.ErrClosed
 	}
-	if c.cfg.Datagrams != nil && c.cfg.Datagrams(s.id, ps) {
-		c.mu.Lock()
-		c.dgSent += uint64(len(ps))
-		c.mu.Unlock()
-		return nil
+	if c.cfg.Datagrams != nil {
+		if n := c.cfg.Datagrams(s.id, ps); n > 0 {
+			c.mu.Lock()
+			c.dgSent += uint64(n)
+			c.mu.Unlock()
+			ps = ps[n:]
+		}
+		if len(ps) == 0 {
+			return nil
+		}
 	}
 	most := c.MaxDatagram()
 	c.mu.Lock()

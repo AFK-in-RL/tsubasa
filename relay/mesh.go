@@ -196,7 +196,7 @@ type nodeSession struct {
 	// Stream packets, sealed and sent in one call; nil: one after another.
 	batch func(path uint8, token uint32, pkts [][]byte, filler []bool) error
 	// And a stream's datagrams.
-	datagrams func(token uint32, stream uint64, ps [][]byte) bool
+	datagrams func(token uint32, stream uint64, ps [][]byte) int
 	looked    atomic.Int64 // when a report last had the way looked at
 	look      atomic.Bool
 }
@@ -720,7 +720,7 @@ func (s *Server) asNode(ss *serverSession) *nodeSession {
 		}
 		return wayOf(at)
 	}
-	ns.datagrams = func(token uint32, stream uint64, ps [][]byte) bool { return s.sendDatagrams(ss, token, stream, ps) }
+	ns.datagrams = func(token uint32, stream uint64, ps [][]byte) int { return s.sendDatagrams(ss, token, stream, ps) }
 	if st := (&serverStreams{batch: newBatchWriter(s.conn)}); st.batch != nil {
 		st.cur.Store(ss)
 		ns.batch = func(path uint8, token uint32, pkts [][]byte, filler []bool) error {

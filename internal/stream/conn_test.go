@@ -532,6 +532,55 @@ func TestFlowControlHoldsAndReleases(t *testing.T) {
 	}
 }
 
+func TestSendDatagramsPartialPrefix(t *testing.T) {
+	newStub := func(take int) (*Conn, *Stream) {
+		c := &Conn{
+			cfg:  Config{MaxPacket: func() int { return 1200 }, Datagrams: func(uint64, [][]byte) int { return take }},
+			wake: make(chan struct{}, 1),
+		}
+		return c, &Stream{c: c, id: 1}
+	}
+
+	// Negative control 1: first-item failure (n=0) queues the entire batch.
+	c, s := newStub(0)
+	if err := s.SendDatagrams([][]byte{[]byte("a"), []byte("b")}); err != nil {
+		t.Fatalf("first-item failure err = %v", err)
+	}
+	if c.dgSent != 0 || len(c.dgOut) != 2 || string(c.dgOut[0].b) != "a" || string(c.dgOut[1].b) != "b" {
+		t.Fatalf("first-item failure: dgSent=%d dgOut=%d", c.dgSent, len(c.dgOut))
+	}
+
+	// Negative control 2: full queue (64) + partial prefix (n=1) evicts only 1 item for the tail, not 2.
+	c, s = newStub(1)
+	for range maxDatagramsOut {
+		c.dgOut = append(c.dgOut, outDatagram{s: s, b: []byte("old"), at: time.Now()})
+	}
+	if err := s.SendDatagrams([][]byte{[]byte("direct"), []byte("tail")}); err != nil {
+		t.Fatalf("full-queue partial err = %v", err)
+	}
+	if c.dgSent != 1 || c.dgDropped != 1 || len(c.dgOut) != maxDatagramsOut || string(c.dgOut[len(c.dgOut)-1].b) != "tail" {
+		t.Fatalf("full-queue partial: sent=%d dropped=%d len=%d", c.dgSent, c.dgDropped, len(c.dgOut))
+	}
+
+	// Negative control 3: all-direct send (n=len) consumes the entire batch with 0 queued.
+	c, s = newStub(2)
+	if err := s.SendDatagrams([][]byte{[]byte("a"), []byte("b")}); err != nil {
+		t.Fatalf("all-direct err = %v", err)
+	}
+	if c.dgSent != 2 || len(c.dgOut) != 0 || c.dgDropped != 0 {
+		t.Fatalf("all-direct: sent=%d out=%d dropped=%d", c.dgSent, len(c.dgOut), c.dgDropped)
+	}
+
+	// Partial prefix followed by an oversized item + valid trailing item queues only the valid trailing item.
+	c, s = newStub(1)
+	if err := s.SendDatagrams([][]byte{[]byte("direct"), make([]byte, 2000), []byte("ok")}); !errors.Is(err, ErrDatagramTooLarge) {
+		t.Fatalf("oversized tail err = %v, want ErrDatagramTooLarge", err)
+	}
+	if c.dgSent != 1 || len(c.dgOut) != 1 || string(c.dgOut[0].b) != "ok" {
+		t.Fatalf("oversized tail: sent=%d out=%d", c.dgSent, len(c.dgOut))
+	}
+}
+
 // dump logs a connection's streams, for a test that stalls.
 func dump(t *testing.T, name string, c *Conn) {
 	c.mu.Lock()

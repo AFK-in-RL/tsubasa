@@ -240,35 +240,36 @@ func (c Config) datagramOf(l *link.Link, token uint32, stream uint64, p []byte) 
 	return wires, err == nil
 }
 
-func (s *Server) sendDatagrams(ss *serverSession, token uint32, stream uint64, ps [][]byte) bool {
+func (s *Server) sendDatagrams(ss *serverSession, token uint32, stream uint64, ps [][]byte) int {
 	if ss == nil {
-		return true // nobody is there
+		return len(ps) // nobody is there
 	}
 	ss.sent.Add(1)
-	out, took := s.together(), true
+	out, n := s.together(), 0
 	for _, p := range ps {
-		var wires [][]byte
-		if wires, took = s.cfg.datagramOf(ss.link, token, stream, p); !took {
+		wires, ok := s.cfg.datagramOf(ss.link, token, stream, p)
+		if !ok {
 			break
 		}
 		out.add(ss, wires)
+		n++
 	}
 	out.send()
-	return took
+	return n
 }
 
-func (c *Client) sendDatagrams(token uint32, stream uint64, ps [][]byte) bool {
+func (c *Client) sendDatagrams(token uint32, stream uint64, ps [][]byte) int {
 	c.lastTX.now()
 	c.mu.Lock()
-	l, tun := c.link, c.tun
+	l, tun, cfg := c.link, c.tun, c.cfg()
 	c.mu.Unlock()
 	if l == nil {
-		return false
+		return 0
 	}
-	for _, p := range ps {
-		wires, ok := c.cfg().datagramOf(l, token, stream, p)
+	for i, p := range ps {
+		wires, ok := cfg.datagramOf(l, token, stream, p)
 		if !ok {
-			return false
+			return i
 		}
 		c.up.Add(uint64(len(p)))
 		c.inPackets.Add(uint64(len(p)))
@@ -278,7 +279,7 @@ func (c *Client) sendDatagrams(token uint32, stream uint64, ps [][]byte) bool {
 			}
 		}
 	}
-	return true
+	return len(ps)
 }
 
 // newServerStreams starts the stream connection for a token not seen before
@@ -327,7 +328,7 @@ func (s *Server) begin(ctx context.Context, k streamKey, st *serverStreams, conn
 func (s *Server) streamConfig(st *serverStreams, token uint32) rstream.Config {
 	cfg := rstream.Config{
 		Send: func(path uint8, p []byte, filler bool) error { return s.sendStream(st, path, token, p, filler) },
-		Datagrams: func(stream uint64, ps [][]byte) bool {
+		Datagrams: func(stream uint64, ps [][]byte) int {
 			return s.sendDatagrams(st.cur.Load(), token, stream, ps)
 		},
 		MaxPacket: func() int {
@@ -956,7 +957,7 @@ func (c *Client) streamConn() *clientStreams {
 	cs.conn = rstream.New(rstream.Config{
 		Client:    true,
 		Send:      func(path uint8, p []byte, filler bool) error { return c.sendStream(cs, path, p, filler) },
-		Datagrams: func(stream uint64, ps [][]byte) bool { return c.sendDatagrams(cs.token, stream, ps) },
+		Datagrams: func(stream uint64, ps [][]byte) int { return c.sendDatagrams(cs.token, stream, ps) },
 		MaxPacket: func() int { return c.maxStreamPacket(cs) },
 		Owed: func() int {
 			if l := c.currentLink(); l != nil {
