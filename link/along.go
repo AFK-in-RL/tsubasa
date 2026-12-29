@@ -145,11 +145,23 @@ func (a *along) wait() time.Duration {
 	return min(alongSoon, max(alongQuiet, a.gap*5/4))
 }
 
+// repairParams snapshots the repair sizing parameters and largest coded symbol for baseMaxWire.
+func (l *Link) repairParams() (sizing.Params, int) {
+	l.pmu.RLock()
+	p := sizing.Params{Overhead: l.around(), DataHdr: frame.RepairHdr, FragHdr: frame.RepairHdr, MaxWire: l.baseMaxWire, Win: l.p.Win, Policy: sizing.PadUp}
+	l.pmu.RUnlock()
+	return p, p.MaxWire - p.Overhead - p.DataHdr
+}
+
 // repairAlong makes and seals a repair of the k packets up to number last, share of which go to a
 // packet, and reads of them read it again.
 func (l *Link) repairAlong(last uint64, k int, share, reads float64, now time.Time) [][]byte {
 	a := l.along
-	how, coded := a.sent.Repair(last, max(k, 1), share, reads)
+	p, maxCoded := l.repairParams()
+	if maxCoded <= 0 {
+		return nil
+	}
+	how, coded := a.sent.Repair(last, max(k, 1), share, reads, maxCoded)
 	if coded == nil {
 		return nil
 	}
@@ -158,9 +170,6 @@ func (l *Link) repairAlong(last uint64, k int, share, reads float64, now time.Ti
 	for now.Sub(a.repairs[0].at) > alongSoon+alongQuiet {
 		a.repairs = a.repairs[1:]
 	}
-	l.pmu.RLock()
-	p := sizing.Params{Overhead: l.around(), DataHdr: frame.RepairHdr, FragHdr: frame.RepairHdr, MaxWire: l.baseMaxWire, Win: l.p.Win, Policy: sizing.PadUp}
-	l.pmu.RUnlock()
 	padTo := 0
 	if chunk, ok, err := p.PlanOne(len(coded)); err == nil && ok {
 		padTo = chunk.PadTo // clear of the lengths that the path loses
@@ -318,24 +327,41 @@ func (l *Link) answerAlong(lots []frame.NackEntry) (out [][]byte) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	a := l.along
+	_, maxCoded := l.repairParams()
+	if maxCoded <= 0 {
+		return nil
+	}
 	loss := l.weather().lone()
 	for _, e := range lots {
 		lot := uint16(e.Gen >> 16)
-		n := float64(e.Try) + fec.Enough(loss, 1, float64(e.Try), 0.05)
-		if int16(lot-a.answered) <= 0 || n > l.harqTokens {
+		if int16(lot-a.answered) <= 0 {
 			continue
 		}
-		a.answered = lot
-		l.harqTokens -= n
 		next := a.sent.Next()
+		if next == 0 {
+			break
+		}
 		last := next - 1 - uint64(uint16(next-1)-uint16(e.Gen))
+		if !a.sent.Fits(last, maxCoded) {
+			continue // they are not kept or are too long for the path
+		}
+		n := float64(e.Try) + fec.Enough(loss, 1, float64(e.Try), 0.05)
+		if n > l.harqTokens {
+			continue
+		}
+		made := 0
 		for range int(n) {
 			w := l.repairAlong(last, int(e.Have), n/float64(max(e.Have, 1)), alongReads, now)
 			if w == nil {
-				break // they are not kept any more
+				break // they are not kept or are too long any more
 			}
+			made++
 			l.nAnswered.Add(1)
 			out = append(out, w...)
+		}
+		if made > 0 {
+			a.answered = lot
+			l.harqTokens -= float64(made)
 		}
 	}
 	return out

@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"math/rand"
 	"testing"
+	"time"
 )
 
 func TestGFInverse(t *testing.T) {
@@ -736,4 +737,94 @@ func product(c, x byte) byte {
 		return 0
 	}
 	return gfExp[int(gfLog[c])+int(gfLog[x])]
+}
+
+func TestSentRepairMaxCoded(t *testing.T) {
+	t0 := time.Unix(1_700_000_000, 0)
+
+	// Unlimited, exact fit, and 1-byte over on last packet.
+	var s Sent
+	p100 := bytes.Repeat([]byte{0x11}, 100)
+	s.Add(p100, t0)
+	if !s.Fits(0, 0) {
+		t.Fatal("Fits(0, 0) = false with unlimited maxCoded")
+	}
+	if _, coded := s.Repair(0, 1, 0.2, 32, 0); len(coded) != len(p100)+symLenHdr {
+		t.Fatalf("unlimited Repair len = %d, want %d", len(coded), len(p100)+symLenHdr)
+	}
+	exact := len(p100) + symLenHdr
+	if !s.Fits(0, exact) {
+		t.Fatal("Fits(0, exact) = false at exact boundary")
+	}
+	if _, coded := s.Repair(0, 1, 0.2, 32, exact); len(coded) != exact {
+		t.Fatalf("exact-fit Repair len = %d, want %d", len(coded), exact)
+	}
+	seedBefore := s.seed
+	if s.Fits(0, exact-1) {
+		t.Fatal("Fits(0, exact-1) = true when 1 byte over maxCoded")
+	}
+	if _, coded := s.Repair(0, 1, 0.2, 32, exact-1); coded != nil || s.seed != seedBefore {
+		t.Fatalf("1-byte-over Repair = (%v, seed=%d), want (nil, seed=%d)", coded != nil, s.seed, seedBefore)
+	}
+
+	// Sparse long window (k=120 > newest=32): 40 oversized + 80 fitting packets, decoded by Came.
+	var sSparse Sent
+	var cSparse Came
+	big := bytes.Repeat([]byte{0xaa}, 1200)
+	const missingSparse = 45
+	for i := range 120 {
+		at := t0.Add(time.Duration(i) * time.Millisecond)
+		pkt := big
+		if i >= 40 {
+			pkt = bytes.Repeat([]byte{byte(i)}, 400)
+		}
+		sSparse.Add(pkt, at)
+		if i != missingSparse {
+			cSparse.Source(uint32(i), pkt, at)
+		}
+	}
+	var recoveredSparse bool
+	for step := range 8 {
+		h, coded := sSparse.Repair(119, 120, 0.2, 4, 400+symLenHdr) // low reads forces sparse thinning on >32 packets
+		if len(coded) != 400+symLenHdr {
+			t.Fatalf("sparse Repair[%d] len = %d, want %d", step, len(coded), 400+symLenHdr)
+		}
+		if reach := how(h).reach(); reach > 80 {
+			t.Fatalf("sparse Repair[%d] reach = %d > 80 fitting packets", step, reach)
+		}
+		if got := cSparse.Repair(119, h, coded, t0.Add(time.Duration(120+step)*time.Millisecond)); len(got) == 1 {
+			if !bytes.Equal(got[0], bytes.Repeat([]byte{missingSparse}, 400)) {
+				t.Fatal("Came recovered corrupted sparse packet")
+			}
+			recoveredSparse = true
+			break
+		}
+	}
+	if !recoveredSparse {
+		t.Fatal("Came did not recover missing packet in sparse long window")
+	}
+
+	// 16-bit last wrap across 65535 -> 0 with oversized prefix and fitting suffix.
+	sWrap := Sent{next: 65530}
+	cWrap := Came{top: 1<<24 + 65529}
+	lastWrap := uint64(65540)
+	for i := uint64(65530); i <= lastWrap; i++ {
+		at := t0.Add(time.Duration(i-65530) * time.Millisecond)
+		pkt := big
+		if i >= 65535 {
+			pkt = bytes.Repeat([]byte{byte(i)}, 300)
+		}
+		sWrap.Add(pkt, at)
+		if i != 65536 {
+			cWrap.Source(uint32(i), pkt, at)
+		}
+	}
+	hw, cw := sWrap.Repair(lastWrap, 11, 0.2, 32, 300+symLenHdr)
+	if len(cw) != 300+symLenHdr {
+		t.Fatalf("wrap Repair len = %d, want %d", len(cw), 300+symLenHdr)
+	}
+	gotWrap := cWrap.Repair(uint16(lastWrap), hw, cw, t0.Add(20*time.Millisecond))
+	if len(gotWrap) != 1 || !bytes.Equal(gotWrap[0], bytes.Repeat([]byte{byte(0)}, 300)) {
+		t.Fatalf("Came failed to recover wrapped packet 65536: len=%d", len(gotWrap))
+	}
 }

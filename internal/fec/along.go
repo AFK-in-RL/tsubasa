@@ -170,23 +170,46 @@ func (s *Sent) Since(t time.Time, from *uint64) int {
 	return int(s.next - *from)
 }
 
+// Fits says whether packet number last is kept and fits within maxCoded (<=0: no limit).
+func (s *Sent) Fits(last uint64, maxCoded int) bool {
+	if s.ring == nil || last >= s.next || last < s.first {
+		return false
+	}
+	return maxCoded <= 0 || len(s.ring[last%uint64(len(s.ring))].b)+symLenHdr <= maxCoded
+}
+
 // Repair makes one of the k packets up to number last, share of which go to a packet, and says
-// how: for reads of them each is read (howFor). It is nil if they are not kept any more.
-func (s *Sent) Repair(last uint64, k int, share, reads float64) (_ uint16, coded []byte) {
-	if s.ring == nil || last >= s.next || last < s.first || k < 1 {
+// how: for reads of them each is read (howFor). If maxCoded > 0, it limits the repair to a
+// contiguous suffix ending at last whose coded symbol is at most maxCoded bytes. It is nil if
+// they are not kept any more or last itself exceeds maxCoded.
+func (s *Sent) Repair(last uint64, k int, share, reads float64, maxCoded int) (_ uint16, coded []byte) {
+	if !s.Fits(last, maxCoded) || k < 1 {
 		return 0, nil
 	}
 	if last != s.last {
 		s.last, s.seed = last, 0
 	}
-	h := howFor(k, int(last-s.first)+1, share, reads) + how(s.seed%seeds)
-	s.seed++
-	s.of.pick(h, uint16(last))
-	s.src = s.src[:0]
-	for _, back := range s.of.back {
-		s.src = append(s.src, s.ring[(last-back)%uint64(len(s.ring))].b)
+	fill := func(want, most int) (how, int) {
+		h := howFor(want, most, share, reads) + how(s.seed%seeds)
+		s.of.pick(h, uint16(last))
+		s.src = s.src[:0]
+		for _, back := range s.of.back {
+			s.src = append(s.src, s.ring[(last-back)%uint64(len(s.ring))].b)
+		}
+		return h, symbolSize(s.src)
 	}
-	coded = wideBuf(symbolSize(s.src))
+	most := int(last-s.first) + 1
+	h, size := fill(k, most)
+	if maxCoded > 0 && size > maxCoded {
+		limit := min(most, how(63<<10).reach())
+		most = 0
+		for most < limit && len(s.ring[(last-uint64(most))%uint64(len(s.ring))].b)+symLenHdr <= maxCoded {
+			most++
+		}
+		h, size = fill(min(k, most), most)
+	}
+	s.seed++
+	coded = wideBuf(size)
 	combine(coded, s.src, s.of.c)
 	return uint16(h), coded
 }
