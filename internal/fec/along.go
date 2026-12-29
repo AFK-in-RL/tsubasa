@@ -190,7 +190,7 @@ func (s *Sent) Repair(last uint64, k int, share, reads float64) (_ uint16, coded
 // Forget lets go of the packets, if none has gone after t.
 func (s *Sent) Forget(t time.Time) {
 	if s.ring != nil && !s.ring[(s.next-1)%uint64(len(s.ring))].at.After(t) {
-		s.ring = nil
+		s.ring, s.src = nil, nil
 	}
 }
 
@@ -485,7 +485,7 @@ func (c *Came) found() (out [][]byte) {
 // these.
 func (c *Came) Forget() {
 	if len(c.lack) == 0 {
-		c.ring = nil
+		c.ring, c.src = nil, nil
 	}
 }
 
