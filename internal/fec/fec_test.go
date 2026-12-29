@@ -598,6 +598,103 @@ func BenchmarkAlongCombineMixed(b *testing.B) {
 	}
 }
 
+// Block repairs and Rebuild match the field across every kernel at 16/32/64-byte
+// and tail boundaries, including misaligned length-prefixed sources and filtered
+// groups with a single surviving source.
+func TestShortBlockAndRebuildMatchField(t *testing.T) {
+	rng := rand.New(rand.NewSource(29))
+	with(t, func(name string) {
+		check := func(lens, miss []int) {
+			src := make([][]byte, len(lens))
+			for i, l := range lens {
+				b := make([]byte, l+17)
+				rng.Read(b)
+				src[i] = b[1 : 1+l : 1+l]
+			}
+			blk := NewBlock(src)
+			if best != nil && best.group > 0 && blk.Copied() {
+				t.Fatalf("%s k=%d e=%d: expected zero-copy block", name, len(src), blk.E())
+			}
+			var all []Repair
+			for _, n := range []int{4, 2, 1} {
+				reps := blk.Repairs(len(all), n)
+				for i, rep := range reps {
+					want := make([]byte, blk.E())
+					f := coeffsFor(rep.Seed, len(src), true)
+					for j, sym := range padded(src, blk.E()) {
+						for x, v := range sym {
+							want[x] ^= product(f[j], v)
+						}
+					}
+					if !bytes.Equal(rep.Coded, want) {
+						t.Fatalf("%s k=%d e=%d n=%d rep=%d: coded differs", name, len(src), blk.E(), n, i)
+					}
+					all = append(all, Repair{Seed: rep.Seed, Coded: append([]byte(nil), rep.Coded...)})
+				}
+			}
+			have := append([][]byte(nil), src...)
+			for _, idx := range miss {
+				have[idx] = nil
+			}
+			got := make(map[int][]byte, len(miss))
+			if !Rebuild(have, all, blk.E(), func(idx int, sym []byte) { got[idx] = append([]byte(nil), sym...) }) {
+				t.Fatalf("%s k=%d e=%d: Rebuild failed", name, len(src), blk.E())
+			}
+			for _, idx := range miss {
+				if !bytes.Equal(got[idx], src[idx]) {
+					t.Fatalf("%s k=%d e=%d: rebuilt source %d differs", name, len(src), blk.E(), idx)
+				}
+			}
+		}
+		for _, l := range []int{15, 16, 17, 31, 32, 33, 63, 64, 65, 255} {
+			for _, k := range []int{3, 5, 32, 65} {
+				lens := make([]int, k)
+				for i := range lens {
+					lens[i] = l
+				}
+				var miss []int
+				for _, idx := range []int{0, k / 3, k / 2, k - 1} {
+					if len(miss) == 0 || idx != miss[len(miss)-1] {
+						miss = append(miss, idx)
+					}
+				}
+				check(lens, miss)
+			}
+		}
+		// Mixed lengths (<= 4 distinct) so length-filtered sumRuns sees a single
+		// surviving source at 15/17/31/33/65-byte boundaries alongside 16-byte runs.
+		check([]int{17, 16, 16, 16, 31, 65, 16}, []int{1, 2, 3, 6})
+		check([]int{15, 16, 16, 16, 33}, []int{1, 2, 3})
+	})
+}
+
+func BenchmarkShortBlockRepairs(b *testing.B) {
+	for _, tc := range []struct {
+		name string
+		k, l int
+	}{
+		{"64x16", 64, 16},
+		{"64x31", 64, 31},
+		{"64x1398", 64, 1398},
+		{"256x1398", 256, 1398},
+	} {
+		b.Run(tc.name, func(b *testing.B) {
+			rng := rand.New(rand.NewSource(29))
+			src := make([][]byte, tc.k)
+			for i := range src {
+				src[i] = make([]byte, tc.l)
+				rng.Read(src[i])
+			}
+			blk := NewBlock(src)
+			blk.Repairs(0, 4)
+			b.ReportAllocs()
+			for b.Loop() {
+				blk.Repairs(0, 4)
+			}
+		})
+	}
+}
+
 // coeffsFor returns the coefficient row of a repair under either scheme.
 func coeffsFor(seed uint32, n int, mixed bool) []byte {
 	out := make([]byte, n)
