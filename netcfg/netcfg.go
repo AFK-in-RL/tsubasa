@@ -116,7 +116,8 @@ func SinkIPv6(tunName string) (func(), error) {
 // of systemd-resolved, and returns a func that undoes it (resolved also forgets
 // a link's settings when the link goes). Where resolved does not manage DNS, as on
 // a router, it leads there what a resolver that the machine has itself asks
-// others (leadResolver); without one it fails, and nothing is changed.
+// others, or without one what its programs do (leadResolver). Where that cannot be
+// it fails, and nothing is changed.
 func SetupDNS(tunName string, servers []netip.Addr) (func(), error) {
 	if len(servers) == 0 {
 		return func() {}, nil

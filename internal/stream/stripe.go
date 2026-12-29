@@ -1030,12 +1030,24 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 
 // recvStore is what a receiver knows of the packets at and above the
 // watermark: which have reached it, and the bytes of those a stripe may yet
-// be rebuilt with.
+// be rebuilt with. It is in blocks. Of one that nothing has come of there is
+// none, and one of which all has, with nothing kept, is allHere: where a gap
+// holds the watermark back, that is most of them.
+//
+// In one slice, copied to another twice as long when it was full, a second
+// behind a gap took 5 MB in one step, and a phone's VPN was ended for it.
 type recvStore struct {
-	base  uint64 // the watermark
-	slots []recvSlot
-	room  []recvSlot // that slots is in, further along as the watermark moves
-	held  int        // bytes kept
+	base   uint64       // the watermark
+	blocks []*recvBlock // from the one that base is in
+	spare  *recvBlock
+	held   int // bytes kept
+}
+
+const inBlock = 64
+
+type recvBlock struct {
+	slots     [inBlock]recvSlot
+	got, kept int
 }
 
 type recvSlot struct {
@@ -1046,38 +1058,34 @@ type recvSlot struct {
 	got   bool
 }
 
-// advance moves the watermark to w and forgets what is below it: the packets
-// kept there go to spare.
-func (r *recvStore) advance(w uint64, spare *buffers) {
-	if w <= r.base {
-		return
+var allHere = func() *recvBlock {
+	b := &recvBlock{got: inBlock}
+	for i := range b.slots {
+		b.slots[i].got = true
 	}
-	n := min(w-r.base, uint64(len(r.slots)))
-	for i := range r.slots[:n] {
-		r.free(&r.slots[i], spare)
-		r.slots[i] = recvSlot{}
-	}
-	r.slots = r.slots[n:]
-	r.base = w
-}
+	return b
+}()
 
-// free lets go of the packet a slot keeps.
-func (r *recvStore) free(sl *recvSlot, spare *buffers) {
-	if sl.b != nil {
-		r.held -= len(sl.b)
-		if sl.lent != nil {
-			sl.lent.back(spare)
-		} else {
-			spare.put(sl.b)
-		}
-		sl.b, sl.lent = nil, nil
+// block is where in blocks packet pn is, not below the watermark.
+func (r *recvStore) block(pn uint64) int { return int(pn/inBlock - r.base/inBlock) }
+
+// slot is what is known of packet pn, or nil: below the watermark, or not
+// heard of.
+func (r *recvStore) slot(pn uint64) *recvSlot {
+	if pn < r.base {
+		return nil
 	}
+	if i := r.block(pn); i < len(r.blocks) && r.blocks[i] != nil {
+		return &r.blocks[i].slots[pn%inBlock]
+	}
+	return nil
 }
 
 // got says whether packet pn has reached the receiver, arrived or rebuilt.
 // Below the watermark every packet that mattered has.
 func (r *recvStore) got(pn uint64) bool {
-	return pn < r.base || (pn-r.base < uint64(len(r.slots)) && r.slots[pn-r.base].got)
+	sl := r.slot(pn)
+	return pn < r.base || sl != nil && sl.got
 }
 
 // put records packet pn: with first not zero, as packet index of the stripe
@@ -1087,44 +1095,102 @@ func (r *recvStore) put(pn uint64, b []byte, first uint64, index int) bool {
 	if pn < r.base {
 		return true
 	}
-	i := pn - r.base
-	if i >= maxRecvSpan {
+	if pn-r.base >= maxRecvSpan {
 		return false
 	}
-	for uint64(len(r.slots)) <= i {
-		if len(r.slots) == cap(r.slots) {
-			r.back()
-		}
-		r.slots = append(r.slots, recvSlot{})
+	i := r.block(pn)
+	for len(r.blocks) <= i {
+		r.blocks = append(r.blocks, nil)
 	}
-	if !r.slots[i].got {
-		r.slots[i] = recvSlot{got: true, b: b, first: first, index: int32(index)}
-		r.held += len(b)
+	if r.blocks[i] == nil {
+		if r.blocks[i], r.spare = r.spare, nil; r.blocks[i] == nil {
+			r.blocks[i] = new(recvBlock)
+		}
+	}
+	bl := r.blocks[i]
+	if sl := &bl.slots[pn%inBlock]; !sl.got {
+		*sl = recvSlot{got: true, b: b, first: first, index: int32(index)}
+		bl.got++
+		if b != nil {
+			bl.kept++
+			r.held += len(b)
+		}
+		r.tidy(i)
 	}
 	return true
 }
 
-// back moves the slots to the beginning of their room, or to one twice as large if they are
-// half of it.
-func (r *recvStore) back() {
-	n := len(r.slots)
-	if room := r.room; n <= len(room)/2 {
-		copy(room, r.slots)
-		clear(room[n:])
-	} else {
-		r.room = make([]recvSlot, 2*n+64)
-		copy(r.room, r.slots)
+// free lets go of the packet that is kept as pn, if one is.
+func (r *recvStore) free(pn uint64, spare *buffers) {
+	sl := r.slot(pn)
+	if sl == nil || sl.b == nil {
+		return
 	}
-	r.slots = r.room[:n]
+	r.held -= len(sl.b)
+	if sl.lent != nil {
+		sl.lent.back(spare)
+	} else {
+		spare.put(sl.b)
+	}
+	sl.b, sl.lent = nil, nil
+	i := r.block(pn)
+	r.blocks[i].kept--
+	r.tidy(i)
 }
 
-// slot is what is known of packet pn, or nil: below the watermark, or not
-// heard of.
-func (r *recvStore) slot(pn uint64) *recvSlot {
-	if pn < r.base || pn-r.base >= uint64(len(r.slots)) {
-		return nil
+// tidy has block i be allHere if it says no more than that.
+func (r *recvStore) tidy(i int) {
+	if b := r.blocks[i]; b.got == inBlock && b.kept == 0 {
+		r.blocks[i] = allHere
+		*b = recvBlock{}
+		r.spare = b
 	}
-	return &r.slots[pn-r.base]
+}
+
+// advance moves the watermark to w and forgets what is below it: the packets
+// kept there go to spare.
+func (r *recvStore) advance(w uint64, spare *buffers) {
+	if w <= r.base {
+		return
+	}
+	for pn := r.base; pn < w; pn++ {
+		if i := r.block(pn); i >= len(r.blocks) {
+			break
+		} else if b := r.blocks[i]; b == nil || b.kept == 0 {
+			pn |= inBlock - 1 // nothing of it is kept
+		} else {
+			r.free(pn, spare)
+		}
+	}
+	n := min(r.block(w), len(r.blocks))
+	clear(r.blocks[:n])
+	r.blocks = r.blocks[n:]
+	r.base = w
+}
+
+// whole is the first packet from the watermark on that is not here, or is kept yet.
+func (r *recvStore) whole() uint64 {
+	for pn := r.base; ; pn++ {
+		if sl := r.slot(pn); sl == nil || !sl.got || sl.b != nil {
+			return pn
+		}
+	}
+}
+
+// rest gives back what is left over of a transfer.
+func (r *recvStore) rest() {
+	n := 0
+	r.each(func(pn uint64, _ *recvSlot) { n = r.block(pn) + 1 })
+	r.blocks, r.spare = slices.Clone(r.blocks[:n]), nil
+}
+
+// each calls f with every packet that is here.
+func (r *recvStore) each(f func(pn uint64, sl *recvSlot)) {
+	for pn := r.base; r.block(pn) < len(r.blocks); pn++ {
+		if sl := r.slot(pn); sl != nil && sl.got {
+			f(pn, sl)
+		}
+	}
 }
 
 // recvSet is the repairs a receiver holds of a stripe not yet whole.
@@ -1398,7 +1464,7 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 func (c *Conn) setFree(set *recvSet, last uint64) {
 	for pn := set.first; pn <= min(last, set.first+maxStripeSpan); pn++ {
 		if sl := c.store.slot(pn); sl != nil && sl.first == set.first {
-			c.store.free(sl, &c.spare)
+			c.store.free(pn, &c.spare)
 		}
 	}
 }

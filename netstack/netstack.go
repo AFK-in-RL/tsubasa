@@ -324,7 +324,7 @@ func (e *Engine) Snapshot() Stats {
 }
 
 func (e *Engine) onTCP(r *tcp.ForwarderRequest) {
-	if memory.Full() {
+	if memory.Full() || !memory.Take(connectionCost) {
 		r.Complete(false) // without a word: the program asks again in a second
 		return
 	}
@@ -339,8 +339,10 @@ func (e *Engine) onTCP(r *tcp.ForwarderRequest) {
 	go e.relay("tcp", overTCP(&wq, ep), id)
 }
 
+const connectionCost = 64 << 10 // what a program's connection takes, with nothing on its way yet
+
 func (e *Engine) onUDP(r *udp.ForwarderRequest) bool {
-	if memory.Full() {
+	if memory.Full() || !memory.Take(connectionCost) {
 		return true // as lost
 	}
 	id := r.ID()

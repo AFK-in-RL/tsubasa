@@ -13,6 +13,15 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 313.71 — 2026-12-29
+
+It works with any 310, 312 or 313 at the other end. **A server of up to 313.43 should be updated**: whoever has a
+password of it can stop it.
+
+- **A connection that waits for a lost packet takes less memory**, at a server and at a client. What is
+  known of the packets behind the gap is kept in blocks of 64, and one of which all has come costs next to nothing.
+  It was a single table, copied to one of twice the size whenever it was full: megabytes in one step, for one connection.
+
 ## 313.70 — 2026-12-29
 
 It works with any 310, 312 or 313 at the other end. **Update the servers**: up to 313.43 whoever has a password of one

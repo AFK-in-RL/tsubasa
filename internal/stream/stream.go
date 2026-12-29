@@ -8,6 +8,7 @@ import (
 	"os"
 	"sort"
 	"sync"
+	"sync/atomic"
 	"time"
 	"weak"
 
@@ -172,6 +173,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 		return 0, err
 	}
 	n := s.readQ.read(p)
+	s.backLocked()
 	if !s.resetRecv && !s.resetSent { // a reset stream's was counted when it was reset
 		s.consumed += uint64(n)
 	}
@@ -232,6 +234,7 @@ func (s *Stream) Close() error {
 		s.consumed += uint64(s.readQ.len())
 	}
 	s.readQ.reset()
+	s.readQ.done = nil
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	s.c.signal()
@@ -457,11 +460,11 @@ type segment struct {
 // a packet lost on a line of 600 Mbit/s there were 8 MB each way.)
 type lent struct {
 	b  []byte
-	by int // who want it
+	by atomic.Int32 // who want it
 }
 
 func (l *lent) back(spare *buffers) {
-	if l.by--; l.by == 0 {
+	if l.by.Add(-1) == 0 {
 		spare.put(l.b)
 	}
 }
@@ -482,7 +485,7 @@ func (s *Stream) keepSegment(off uint64, data []byte, of *lent, spare *buffers) 
 	if of == nil {
 		data = append(segmentRoom(len(data), spare), data...)
 	} else {
-		of.by++
+		of.by.Add(1)
 	}
 	s.segs[i] = segment{off, data, of}
 }
@@ -493,6 +496,15 @@ func (g segment) release(spare *buffers) {
 		g.of.back(spare)
 	} else if len(g.b) >= wholeBuffer {
 		spare.put(g.b)
+	}
+}
+
+// backLocked gives the buffers of segments that were read to the packets to come.
+func (s *Stream) backLocked() {
+	if done := s.readQ.done; len(done) > 0 {
+		s.c.in.back(done)
+		clear(done)
+		s.readQ.done = done[:0]
 	}
 }
 
@@ -516,6 +528,13 @@ func (s *Stream) deliverLocked(b []byte) {
 	}
 	s.recvNext += uint64(len(b))
 	s.c.cfg.Carried.Add(uint64(len(b)))
+}
+
+// giveLocked is deliverLocked of what waited behind a gap.
+func (s *Stream) giveLocked(sg segment) {
+	s.readQ.give(sg)
+	s.recvNext += uint64(len(sg.b))
+	s.c.cfg.Carried.Add(uint64(len(sg.b)))
 }
 
 // finished: nothing more will go either way.

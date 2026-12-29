@@ -202,11 +202,9 @@ func (c *Conn) freeze() *Frozen {
 		}
 		f.Stripes = append(f.Stripes, z)
 	}
-	for i, sl := range c.store.slots {
-		if sl.got {
-			f.Here = append(f.Here, frozenPacket{c.store.base + uint64(i), sl.first, int(sl.index), sl.b})
-		}
-	}
+	c.store.each(func(pn uint64, sl *recvSlot) {
+		f.Here = append(f.Here, frozenPacket{pn, sl.first, int(sl.index), sl.b})
+	})
 	for _, s := range c.sets {
 		z := frozenSet{First: s.first, Span: s.span, Brief: s.brief, Uncut: s.uncut, Whole: s.whole, K: s.k, E: s.e, Got: s.got, Next: s.next, Path: s.path, Bare: s.bare}
 		for _, r := range s.repairs {

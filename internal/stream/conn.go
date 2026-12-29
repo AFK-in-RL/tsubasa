@@ -36,7 +36,9 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/internal/cc"
+	"github.com/AFK-in-RL/tsubasa/internal/fec"
 	"github.com/AFK-in-RL/tsubasa/internal/near"
+	"github.com/AFK-in-RL/tsubasa/memory"
 )
 
 // Config sets up one end of a connection.
@@ -496,7 +498,7 @@ func newConn(cfg Config) *Conn {
 	cfg.defaults()
 	c := &Conn{
 		cfg:         cfg,
-		in:          inbox{ready: make(chan struct{}, 1)},
+		in:          inbox{ready: make(chan struct{}, 1), spare: buffers{most: 256}},
 		wake:        make(chan struct{}, 1),
 		done:        make(chan struct{}),
 		ended:       make(chan struct{}),
@@ -617,6 +619,11 @@ type arrived struct {
 }
 
 func (a *inbox) put(p []byte, path uint8, limit uint64) {
+	if !memory.Skid(len(p)) { // what it reports is taken all the same: that lets go of what was sent
+		if p = p[:len(p)-len(ownPart(p))]; len(p) == 0 {
+			return
+		}
+	}
 	a.mu.Lock()
 	if a.bytes += uint64(len(p)); a.bytes > limit {
 		a.bytes -= uint64(len(p))
@@ -652,6 +659,15 @@ func (a *inbox) take(room []arrived, spare *buffers, want int) []arrived {
 		a.spare.b = append(a.spare.b, spare.pop())
 	}
 	return q
+}
+
+// back takes the buffers of segments that were read.
+func (a *inbox) back(gs []segment) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for _, g := range gs {
+		g.release(&a.spare)
+	}
 }
 
 // rest lets go of the room for more, if there is nothing in it.
@@ -801,7 +817,7 @@ func (c *Conn) dump(now time.Time) string {
 		c.pn, v.InFlight, v.Window, len(c.unacked), c.listed, v.SRTT, v.MinRTT, c.ptoCount, c.probesDue, c.pingDue, v.Mode, v.Bandwidth,
 		c.nextSend.Sub(now), now.Sub(c.lastRecv), !c.arr.settleDue().IsZero(), !c.ackDue.IsZero(), len(c.ctrl), c.connSent, c.connPeerMax, c.connRecvd, c.connRecvMax)
 	fmt.Fprintf(&b, "\nstripes %d not whole, %d being sent repairs, loss %.3f | receiving from %d: %d packets tracked, %d bytes kept, %d stripes known",
-		len(c.stripes), len(c.supply), c.loss.share, c.store.base, len(c.store.slots), c.store.held, len(c.sets))
+		len(c.stripes), len(c.supply), c.loss.share, c.store.base, len(c.store.blocks)*inBlock, c.store.held, len(c.sets))
 	for i, s := range c.stripes {
 		if i >= 6 {
 			fmt.Fprintf(&b, "\n  ...")
@@ -1101,16 +1117,9 @@ func (c *Conn) rest() {
 	c.spare.b, c.spare.least, c.most = nil, 0, 0
 	// The peer says with its next packet up to where all is done with. What is here without
 	// a gap is, but for what a stripe that has not been found whole may still want.
-	w := c.store.base
-	for _, sl := range c.store.slots {
-		if !sl.got || sl.b != nil {
-			break
-		}
-		w++
-	}
-	c.recvAdvance(w)
-	c.store.slots = slices.Clone(c.store.slots)
-	c.store.room = nil
+	c.recvAdvance(c.store.whole())
+	c.store.rest()
+	fec.Rest()
 	c.arr.rest()
 	for _, o := range c.arr.by {
 		if o != nil {
@@ -1267,7 +1276,8 @@ func (c *Conn) lend(n int) *lent {
 		return nil
 	}
 	if sl.lent == nil {
-		sl.lent = &lent{sl.b, 1}
+		sl.lent = &lent{b: sl.b}
+		sl.lent.by.Store(1)
 	}
 	return sl.lent
 }
@@ -1498,8 +1508,12 @@ func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
 				sg := s.segs[0]
 				s.segs[0] = segment{}
 				s.segs = s.segs[1:]
-				if e := sg.off + uint64(len(sg.b)); e > s.recvNext {
-					s.deliverLocked(sg.b[s.recvNext-sg.off:])
+				if have := s.recvNext - sg.off; have < uint64(len(sg.b)) {
+					if c.cfg.Room != nil {
+						s.giveLocked(segment{s.recvNext, sg.b[have:], sg.of})
+						continue
+					}
+					s.deliverLocked(sg.b[have:])
 				}
 				sg.release(&c.spare)
 			}
