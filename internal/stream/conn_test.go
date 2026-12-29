@@ -590,3 +590,32 @@ func BenchmarkIdleStreams(b *testing.B) {
 		}
 	}
 }
+
+func TestStreamSnapshotReplacement(t *testing.T) {
+	c := newConn(Config{})
+	now := time.Now()
+	old := c.peerStream(1)
+	c.queueWindowUpdates(now)
+	c.onFrames([]frame{{typ: fReset, id: old.id}}, now)
+	c.queueWindowUpdates(now) // reap old
+	next := c.peerStream(3)
+	if _, err := next.Write([]byte{1}); err != nil {
+		t.Fatal(err)
+	}
+	c.queueWindowUpdates(now) // same count as before the removal
+	if len(c.ready) != 1 || c.ready[0] != next || c.backlog != 1 {
+		t.Fatal("replacement stream was missed")
+	}
+}
+
+func BenchmarkWindowPass(b *testing.B) {
+	c := newConn(Config{})
+	for id := uint64(1); id < 256; id += 2 {
+		c.peerStream(id)
+	}
+	now := time.Now()
+	c.queueWindowUpdates(now)
+	for b.Loop() {
+		c.queueWindowUpdates(now)
+	}
+}

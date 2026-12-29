@@ -2385,18 +2385,31 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	}
 	c.ready = c.ready[:0]
 	c.mu.Lock()
-	ss := c.all[:0]
-	for _, s := range c.streams {
-		ss = append(ss, s)
+	// Only reap removes streams and it invalidates the snapshot, so a
+	// change in length catches all additions, including concurrent Open.
+	if len(c.all) != len(c.streams) {
+		c.all = c.all[:0]
+		for _, s := range c.streams {
+			c.all = append(c.all, s)
+		}
 	}
+	ss := c.all
 	c.mu.Unlock()
-	c.all = ss
-	defer clear(ss)
 	var consumed uint64
 	var resets, finished []*Stream
 	var filling int
 	share := int(c.share.Load())
-	for _, s := range ss {
+	// Vary the start so equal-priority streams do not always go in the same order.
+	start := 0
+	if len(ss) > 1 {
+		start = mrand.IntN(len(ss))
+	}
+	for i := range ss {
+		j := start + i
+		if j >= len(ss) {
+			j -= len(ss)
+		}
+		s := ss[j]
 		s.mu.Lock()
 		if s.finished() {
 			finished = append(finished, s)
@@ -2653,6 +2666,10 @@ func (c *Conn) resetStream(s *Stream, code byte) {
 func (c *Conn) reap(finished []*Stream) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
+	if len(finished) > 0 {
+		clear(c.all)
+		c.all = c.all[:0]
+	}
 	for _, s := range finished {
 		s.mu.Lock()
 		c.connConsumedBase += s.consumedTotal()
