@@ -158,6 +158,9 @@ func (s *Sent) Add(p []byte, now time.Time) uint64 {
 // Next is the number that the next packet goes under.
 func (s *Sent) Next() uint64 { return s.next }
 
+// Kept says whether packet number last is still kept.
+func (s *Sent) Kept(last uint64) bool { return s.ring != nil && s.first <= last && last < s.next }
+
 // Since is how many packets went after t. from is the caller's, for one t that only moves on:
 // where it found the first of them.
 func (s *Sent) Since(t time.Time, from *uint64) int {
@@ -173,7 +176,7 @@ func (s *Sent) Since(t time.Time, from *uint64) int {
 // Repair makes one of the k packets up to number last, share of which go to a packet, and says
 // how: for reads of them each is read (howFor). It is nil if they are not kept any more.
 func (s *Sent) Repair(last uint64, k int, share, reads float64) (_ uint16, coded []byte) {
-	if s.ring == nil || last >= s.next || last < s.first || k < 1 {
+	if !s.Kept(last) || k < 1 {
 		return 0, nil
 	}
 	if last != s.last {

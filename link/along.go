@@ -103,7 +103,7 @@ func (l *Link) encodeAlong(packets [][]byte, now time.Time) [][]byte {
 		l.nSourcesSealed.Add(1)
 		l.sizeAlong(now)
 		for a.credit += a.share; a.credit >= 1; a.credit-- {
-			out = append(out, l.repairAlong(n, a.sent.Since(now.Add(-alongBack), &a.back), a.share, a.reads, now)...)
+			out = append(out, l.repairAlong(n, a.sent.Since(now.Add(-alongBack), &a.back), a.share, a.reads, now, true)...)
 		}
 	}
 	if l.harqTokens += l.harq.Share * float64(len(packets)); l.harqTokens > harqBurst {
@@ -147,16 +147,18 @@ func (a *along) wait() time.Duration {
 
 // repairAlong makes and seals a repair of the k packets up to number last, share of which go to a
 // packet, and reads of them read it again.
-func (l *Link) repairAlong(last uint64, k int, share, reads float64, now time.Time) [][]byte {
+func (l *Link) repairAlong(last uint64, k int, share, reads float64, now time.Time, track bool) [][]byte {
 	a := l.along
 	how, coded := a.sent.Repair(last, max(k, 1), share, reads)
 	if coded == nil {
 		return nil
 	}
 	l.nRepairsMade.Add(1)
-	a.repairs = append(a.repairs, alongRepair{now, a.sent.Next()})
-	for now.Sub(a.repairs[0].at) > alongSoon+alongQuiet {
-		a.repairs = a.repairs[1:]
+	if track {
+		a.repairs = append(a.repairs, alongRepair{now, a.sent.Next()})
+		for now.Sub(a.repairs[0].at) > alongSoon+alongQuiet {
+			a.repairs = a.repairs[1:]
+		}
 	}
 	l.pmu.RLock()
 	p := sizing.Params{Overhead: l.around(), DataHdr: frame.RepairHdr, FragHdr: frame.RepairHdr, MaxWire: l.baseMaxWire, Win: l.p.Win, Policy: sizing.PadUp}
@@ -196,7 +198,7 @@ func (l *Link) flushAlong(now time.Time, d *due) (out [][]byte) {
 		}
 		k := a.sent.Since(a.last.Add(-alongBack), &a.back)
 		for range n {
-			out = append(out, l.repairAlong(next-1, k, a.share+float64(n)/float64(max(k, 1)), a.reads, now)...)
+			out = append(out, l.repairAlong(next-1, k, a.share+float64(n)/float64(max(k, 1)), a.reads, now, true)...)
 		}
 		if a.later = fec.Enough(w.loss, w.clump, 1, alongSoonMiss) > 0; a.later {
 			d.by(a.last.Add(alongLater))
@@ -207,7 +209,7 @@ func (l *Link) flushAlong(now time.Time, d *due) (out [][]byte) {
 			return nil
 		}
 		a.later = false
-		out = l.repairAlong(next-1, a.sent.Since(a.last.Add(-alongBack), &a.back), a.share, a.reads, now)
+		out = l.repairAlong(next-1, a.sent.Since(a.last.Add(-alongBack), &a.back), a.share, a.reads, now, true)
 	}
 	if at := a.last.Add(alongKeep); now.Before(at) {
 		d.by(at)
@@ -321,21 +323,34 @@ func (l *Link) answerAlong(lots []frame.NackEntry) (out [][]byte) {
 	loss := l.weather().lone()
 	for _, e := range lots {
 		lot := uint16(e.Gen >> 16)
-		n := float64(e.Try) + fec.Enough(loss, 1, float64(e.Try), 0.05)
-		if int16(lot-a.answered) <= 0 || n > l.harqTokens {
+		if int16(lot-a.answered) <= 0 {
 			continue
 		}
-		a.answered = lot
-		l.harqTokens -= n
 		next := a.sent.Next()
+		if next == 0 {
+			break
+		}
 		last := next - 1 - uint64(uint16(next-1)-uint16(e.Gen))
+		if !a.sent.Kept(last) {
+			continue // they are not kept any more
+		}
+		n := float64(e.Try) + fec.Enough(loss, 1, float64(e.Try), 0.05)
+		if n > l.harqTokens {
+			break // spent until more sources go out
+		}
+		made := 0
 		for range int(n) {
-			w := l.repairAlong(last, int(e.Have), n/float64(max(e.Have, 1)), alongReads, now)
+			w := l.repairAlong(last, int(e.Have), n/float64(max(e.Have, 1)), alongReads, now, false)
 			if w == nil {
 				break // they are not kept any more
 			}
+			made++
 			l.nAnswered.Add(1)
 			out = append(out, w...)
+		}
+		if made > 0 {
+			a.answered = lot
+			l.harqTokens -= float64(made)
 		}
 	}
 	return out
