@@ -109,7 +109,7 @@ func sumRuns(dsts, srcs, coeffs [][]byte, l int) {
 		}
 	}
 	if best.many != nil && len(dsts) == 3 && k >= best.from && n >= 64 {
-		best.many(dsts, srcs, coeffs, at, n)
+		sumAMX(dsts, srcs, coeffs, at, n) // direct call keeps dsts/coeffs on the caller's stack
 	} else {
 		sumPMULL(dsts, srcs, coeffs, at, n)
 	}

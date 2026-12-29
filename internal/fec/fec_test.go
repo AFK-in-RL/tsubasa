@@ -389,6 +389,68 @@ func TestRepairsAreTheFieldsSums(t *testing.T) {
 	})
 }
 
+func TestCombineZeroAllocs(t *testing.T) {
+	rng := rand.New(rand.NewSource(31))
+	const k, l = 32, 1200
+	src := make([][]byte, k)
+	for i := range src {
+		src[i] = make([]byte, l)
+		rng.Read(src[i])
+	}
+	coeffs := genCoeffsMixed(19, k)
+	fieldSum := func(syms [][]byte, cs []byte) []byte {
+		want := make([]byte, symbolSize(syms))
+		for j, sym := range padded(syms, len(want)) {
+			for x, v := range sym {
+				want[x] ^= product(cs[j], v)
+			}
+		}
+		return want
+	}
+	want := fieldSum(src, coeffs)
+	dst := wideBuf(len(want))
+	// Also cover >4 distinct lengths so both the sumBy and addSymbol fallback run.
+	mixLens := []int{0, 64, 128, 255, 300, 600, 1200}
+	mix := make([][]byte, len(mixLens))
+	for i, ml := range mixLens {
+		mix[i] = make([]byte, ml)
+		rng.Read(mix[i])
+	}
+	mixWant := fieldSum(mix, coeffs[:len(mix)])
+	mixDst := wideBuf(len(mixWant))
+	with(t, func(name string) {
+		clear(dst)
+		combine(dst, src, coeffs)
+		if !bytes.Equal(dst, want) {
+			t.Fatalf("%s: combine differs from field sum", name)
+		}
+		if allocs := testing.AllocsPerRun(50, func() { combine(dst, src, coeffs) }); allocs != 0 {
+			t.Fatalf("%s: combine allocated %.1f times/op, want 0", name, allocs)
+		}
+		clear(mixDst)
+		combine(mixDst, mix, coeffs[:len(mix)])
+		if !bytes.Equal(mixDst, mixWant) {
+			t.Fatalf("%s: mixed-length combine differs from field sum", name)
+		}
+	})
+}
+
+func BenchmarkAlongCombine(b *testing.B) {
+	rng := rand.New(rand.NewSource(31))
+	const k, l = 32, 1200
+	src := make([][]byte, k)
+	for i := range src {
+		src[i] = make([]byte, l)
+		rng.Read(src[i])
+	}
+	coeffs := genCoeffsMixed(19, k)
+	dst := wideBuf(symbolSize(src))
+	b.ReportAllocs()
+	for b.Loop() {
+		combine(dst, src, coeffs)
+	}
+}
+
 // coeffsFor returns the coefficient row of a repair under either scheme.
 func coeffsFor(seed uint32, n int, mixed bool) []byte {
 	out := make([]byte, n)
