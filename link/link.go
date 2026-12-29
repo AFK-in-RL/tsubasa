@@ -459,6 +459,7 @@ func (l *Link) EnableObfs(overhead int) {
 	l.pmu.Lock()
 	l.p.Overhead += overhead - l.obfsOverhead
 	l.obfsOverhead = overhead
+	l.sizeLocked()
 	l.pmu.Unlock()
 }
 
@@ -614,9 +615,14 @@ func (l *Link) sealAs(dst []byte, path uint8, pl []byte, flags byte, traffic, fi
 		}
 		return out, ctr
 	}
-	l.paths[path].est.OnSend(ctr, len(wire), now, kind, asks)
+	p := l.paths[path]
+	p.est.OnSend(ctr, len(wire), now, kind, asks)
 	if l.along != nil && l.along.wants.Load() {
-		l.paths[path].fates.went(crypto.ParseCounter(ctr).Number, now)
+		bytes := len(wire)
+		if filler {
+			bytes = 0
+		}
+		p.fates.went(crypto.ParseCounter(ctr).Number, bytes, now)
 	}
 	if traffic {
 		l.ps.noteSend(path, len(wire), now)

@@ -111,6 +111,15 @@ func (l *Link) mostLocked() int {
 			most = min(most, n)
 		}
 		p.est.Longest(max(n-l.obfsOverhead, 0)) // the account is of what is sealed, and the obfuscation comes to that
+		limit := n
+		if l.known > 0 && (limit == 0 || l.known < limit) {
+			limit = l.known
+		}
+		sealed := 0
+		if limit > 0 {
+			sealed = max(limit-l.obfsOverhead, 1)
+		}
+		p.fates.setMost(sealed)
 	}
 	return most
 }

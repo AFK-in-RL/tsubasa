@@ -65,6 +65,8 @@ type fates struct {
 	gap    float64  // seconds between two packets, of late
 	sent   uint64   // the number of the newest
 	rested []uint64 // a bit each: whether it went after a pause, one longer than that
+	skip   []uint64 // a bit each: filler or longer than the path takes (ignored in told)
+	most   int      // largest sealed datagram the path takes; 0: no limit
 	judged uint64   // up to which number it is known what became of them
 	at     time.Time
 
@@ -76,18 +78,41 @@ type fates struct {
 
 const fatesQueue = 3 * time.Millisecond // so long a queue in each of them is one that stands
 
-// went notes that packet number n goes at now.
-func (f *fates) went(n uint64, now time.Time) {
+// setMost sets the largest sealed datagram the path takes (0: no limit). When the limit tightens,
+// packets already sent under the old limit are left unjudged without discarding what was tallied
+// already.
+func (f *fates) setMost(n int) {
+	n = max(n, 0)
+	f.mu.Lock()
+	if n > 0 && (f.most == 0 || n < f.most) {
+		f.judged = max(f.judged, f.sent)
+	}
+	f.most = n
+	f.mu.Unlock()
+}
+
+// went notes that packet number n of bytes went at now; bytes <= 0 (filler) or exceeding f.most is
+// ignored when reports are judged.
+func (f *fates) went(n uint64, bytes int, now time.Time) {
 	f.mu.Lock()
 	if f.rested == nil {
 		f.rested = make([]uint64, fatesRing/64)
+		f.skip = make([]uint64, fatesRing/64)
+		if n > 0 {
+			f.judged = max(f.judged, n-1)
+		}
 	}
 	gap := now.Sub(f.last).Seconds()
-	w, bit := &f.rested[n/64%uint64(len(f.rested))], uint64(1)<<(n%64)
+	idx, bit := n/64%uint64(len(f.rested)), uint64(1)<<(n%64)
 	if gap > f.gap {
-		*w |= bit
+		f.rested[idx] |= bit
 	} else {
-		*w &^= bit
+		f.rested[idx] &^= bit
+	}
+	if bytes <= 0 || f.most > 0 && bytes > f.most {
+		f.skip[idx] |= bit
+	} else {
+		f.skip[idx] &^= bit
 	}
 	f.gap += (min(gap, 0.02) - f.gap) / 32
 	f.last, f.sent = now, max(f.sent, n)
@@ -114,6 +139,9 @@ func (f *fates) told(n uint64, came [2]uint64, queue time.Duration, now time.Tim
 	var all, lost, holes, after, gone float64
 	was := true
 	for i := from; i <= to; i++ {
+		if f.skip[i/64%uint64(len(f.skip))]>>(i%64)&1 != 0 {
+			continue
+		}
 		is := came[(n-i)/64]>>((n-i)%64)&1 != 0
 		rested := f.rested[i/64%uint64(len(f.rested))]>>(i%64)&1 != 0
 		all++
@@ -132,6 +160,7 @@ func (f *fates) told(n uint64, came [2]uint64, queue time.Duration, now time.Tim
 		was = is
 	}
 	if all == 0 {
+		f.judged = max(f.judged, to)
 		return
 	}
 	f.judged = to

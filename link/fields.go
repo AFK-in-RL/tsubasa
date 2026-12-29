@@ -562,10 +562,10 @@ func (l *Link) reported(a frame.Ack, now time.Time, wake bool) {
 			l.ps.arrived.Store(at)
 		}
 	}
+	l.reached(a.Path, crypto.ParseCounter(a.Ctr).Number, a.Came, told, now)
 	if l.along != nil {
 		p.fates.told(crypto.ParseCounter(a.Ctr).Number, a.Came, told.Queue, now)
 	}
-	l.reached(a.Path, crypto.ParseCounter(a.Ctr).Number, a.Came, told, now)
 	if told.Vanished > 0 && told.Vanished != told.Drops { // and longer ones come
 		l.vanished.Store(int32(told.Vanished))
 		l.By(now)
