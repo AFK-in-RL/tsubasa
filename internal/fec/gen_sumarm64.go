@@ -45,8 +45,15 @@ func main() {
 	}
 	const c = uint64(0x1d1d1d1d1d1d1d1d)
 	w("DATA over<>+0(SB)/8, $%#x\nDATA over<>+8(SB)/8, $0\nDATA over<>+16(SB)/8, $%#x\nDATA over<>+24(SB)/8, $%#x\nGLOBL over<>(SB), RODATA|NOPTR, $32\n", over, c, c)
-	sum(1)
-	sum(2)
+	sum(1, true)
+	sum(2, true)
+	w(`// Base ARMv8.0-A ASIMD (no SHA-3 / EOR3): byte PMULL/PMULL2 and PMUL are
+// mandatory in ARMv8.0-A. Pipelining four products into V24..V27 before four
+// EORs widens the multiply-to-XOR dependency distance (measured on
+// Cortex-A53), and sum2NEON prefetches the next 64-byte line.
+`)
+	sum(1, false)
+	sum(2, false)
 	if err := os.WriteFile("sum_arm64.s", []byte(strings.TrimRight(b.String(), "\n")+"\n"), 0o644); err != nil {
 		fmt.Fprintln(os.Stderr, err)
 		os.Exit(1)
@@ -71,18 +78,23 @@ func reduce(v int) byte {
 	return byte(v)
 }
 
-func sum(dests int) {
-	const most, spare, src, coef, tab = 32, 16, 17, 21, 30
-	name, step, rec := fmt.Sprintf("sum%d", dests), 128/dests, 16+16*dests
+func sum(dests int, sha3 bool) {
+	const most, spare, src, coef, prod, tab = 32, 16, 17, 21, 24, 30
+	name := fmt.Sprintf("sum%d", dests)
+	if !sha3 {
+		name += "NEON"
+	}
+	step, rec := 128/dests, 16+16*dests
 	frame := most*rec + 128 + 64
 	// R0, R1: where the destinations are read, R2, R3: written. R4: the first
 	// record, or, where R15 says that one is without another, what would be one
-	// before it; R5: how many pairs of them. R6: where in the sources, with 16
-	// more in each of offs. R7: bytes to go, R14: bytes left over.
+	// before it; R5: how many pairs of them (or sources, without sha3). R6: where
+	// in the sources, with 16 more in each of offs. R7: bytes to go, R14: bytes
+	// left over.
 	if dests == 1 {
-		w("// func sum1(dst *byte, srcs *[]byte, coefs *byte, k, n int)\nTEXT ·sum1(SB), 0, $%d-40\n\tMOVD dst+0(FP), R0\n\tMOVD srcs+8(FP), R10\n\tMOVD coefs+16(FP), R11\n\tMOVD k+24(FP), R5\n\tMOVD n+32(FP), R7", frame)
+		w("// func %s(dst *byte, srcs *[]byte, coefs *byte, k, n int)\nTEXT ·%s(SB), 0, $%d-40\n\tMOVD dst+0(FP), R0\n\tMOVD srcs+8(FP), R10\n\tMOVD coefs+16(FP), R11\n\tMOVD k+24(FP), R5\n\tMOVD n+32(FP), R7", name, name, frame)
 	} else {
-		w("// func sum2(dst1, dst2 *byte, srcs *[]byte, coefs1, coefs2 *byte, k, n int)\nTEXT ·sum2(SB), 0, $%d-56\n\tMOVD dst1+0(FP), R0\n\tMOVD dst2+8(FP), R1\n\tMOVD srcs+16(FP), R10\n\tMOVD coefs1+24(FP), R11\n\tMOVD coefs2+32(FP), R12\n\tMOVD k+40(FP), R5\n\tMOVD n+48(FP), R7", frame)
+		w("// func %s(dst1, dst2 *byte, srcs *[]byte, coefs1, coefs2 *byte, k, n int)\nTEXT ·%s(SB), 0, $%d-56\n\tMOVD dst1+0(FP), R0\n\tMOVD dst2+8(FP), R1\n\tMOVD srcs+16(FP), R10\n\tMOVD coefs1+24(FP), R11\n\tMOVD coefs2+32(FP), R12\n\tMOVD k+40(FP), R5\n\tMOVD n+48(FP), R7", name, name, frame)
 	}
 	w("\tMOVD $over<>(SB), R13\n\tVLD1 (R13), [V%d.B16, V%d.B16]", tab, tab+1)
 
@@ -104,9 +116,17 @@ func sum(dests int) {
 		}
 	}
 	w("\tMOVD R8, R10\n\tANDS $%d, R7, R14\n\tSUB R14, R7", step-1)
-	w("\n\tMOVD $0, R6\n\tAND $1, R5, R15\n\tCBZ R15, %seven\n\tSUB $%d, R4\n%seven:\n\tADD $1, R5\n\tLSR $1, R5", name, rec, name)
+	if sha3 {
+		w("\n\tMOVD $0, R6\n\tAND $1, R5, R15\n\tCBZ R15, %seven\n\tSUB $%d, R4\n%seven:\n\tADD $1, R5\n\tLSR $1, R5", name, rec, name)
+	} else {
+		w("\n\tMOVD $0, R6")
+	}
 	w("%scolumn:", name)
-	for i := range 17 {
+	zeroRegs := 16
+	if sha3 {
+		zeroRegs = 17
+	}
+	for i := range zeroRegs {
 		w("\tVMOVI $0, V%d.B16", i)
 	}
 	offs := []int{6, 16, 17, 19, 20, 21, 22, 23}[:step/16]
@@ -115,31 +135,70 @@ func sum(dests int) {
 	}
 	if dests == 1 {
 		w("\tADD $191, R6, R24\n\tADD $255, R6, R25")
+	} else if !sha3 {
+		w("\tADD $127, R6, R24")
 	}
-	w("\tMOVD R4, R8\n\tMOVD R5, R9\n\tCBNZ R15, %sodd\n\tPCALIGN $32\n%spair:", name, name)
-	free, at := spare, make([]int, 16)
-	for i := range at {
-		at[i] = i
-	}
-	for s := range 2 {
-		if s == 1 {
-			w("%sodd:", name)
+	if sha3 {
+		w("\tMOVD R4, R8\n\tMOVD R5, R9\n\tCBNZ R15, %sodd\n\tPCALIGN $32\n%spair:", name, name)
+		free, at := spare, make([]int, 16)
+		for i := range at {
+			at[i] = i
 		}
-		w("\tMOVD %d(R8), R12", s*rec+16*dests)
+		for s := range 2 {
+			if s == 1 {
+				w("%sodd:", name)
+			}
+			w("\tMOVD %d(R8), R12", s*rec+16*dests)
+			if dests == 1 {
+				w("\tFMOVQ %d(R8), F%d", s*rec, coef)
+				for _, r := range []int{24, 25} { // the two lines that the next 128 bytes begin
+					w("\tWORD $%#x // PRFM PLDL1KEEP, [X12, X%d]", 0xF8A06800|r<<16|12<<5, r)
+				}
+			} else {
+				w("\tFLDPQ %d(R8), (F%d, F%d)", s*rec, coef, coef+1)
+			}
+			for i := range 16 {
+				if s == 1 {
+					i = 15 - i
+				}
+				half, x := i/8, i%8
+				if first := 7 * s; x == first && (dests == 1 || half == s) {
+					for q := range 4 {
+						o := q
+						if dests == 1 {
+							o += 4 * half
+						}
+						w("\tWORD $%#x // LDR Q%d, [X12, X%d]", 0x3CE06800|offs[o]<<16|12<<5|(src+q), src+q, offs[o])
+					}
+				}
+				c := coef
+				if dests == 2 {
+					c += half
+				}
+				if x%2 == 0 {
+					w("\tVPMULL V%d.B8, V%d.B8, V%d.H8", c, src+x/2, free)
+				} else {
+					w("\tVPMULL2 V%d.B16, V%d.B16, V%d.H8", c, src+x/2, free)
+				}
+				w("\tVEOR V%d.B16, V%d.B16, V%d.B16", at[i], free, free)
+				free, at[i] = at[i], free
+			}
+		}
+		w("\tADD $%d, R8\n\tSUBS $1, R9\n\tBNE %spair\n", 2*rec, name)
+	} else {
+		w("\tMOVD R4, R8\n\tMOVD R5, R9\n\tPCALIGN $32\n%ssrc:", name)
+		w("\tMOVD %d(R8), R12", 16*dests)
 		if dests == 1 {
-			w("\tFMOVQ %d(R8), F%d", s*rec, coef)
+			w("\tFMOVQ 0(R8), F%d", coef)
 			for _, r := range []int{24, 25} { // the two lines that the next 128 bytes begin
 				w("\tWORD $%#x // PRFM PLDL1KEEP, [X12, X%d]", 0xF8A06800|r<<16|12<<5, r)
 			}
 		} else {
-			w("\tFLDPQ %d(R8), (F%d, F%d)", s*rec, coef, coef+1)
+			w("\tFLDPQ 0(R8), (F%d, F%d)", coef, coef+1)
+			w("\tWORD $%#x // PRFM PLDL1KEEP, [X12, X24]", 0xF8A06800|24<<16|12<<5)
 		}
-		for i := range 16 {
-			if s == 1 {
-				i = 15 - i
-			}
-			half, x := i/8, i%8
-			if first := 7 * s; x == first && (dests == 1 || half == s) {
+		for half := range 2 {
+			if dests == 1 || half == 0 {
 				for q := range 4 {
 					o := q
 					if dests == 1 {
@@ -152,16 +211,20 @@ func sum(dests int) {
 			if dests == 2 {
 				c += half
 			}
-			if x%2 == 0 {
-				w("\tVPMULL V%d.B8, V%d.B8, V%d.H8", c, src+x/2, free)
-			} else {
-				w("\tVPMULL2 V%d.B16, V%d.B16, V%d.H8", c, src+x/2, free)
+			for g := range 2 {
+				s0, s1 := src+2*g, src+2*g+1
+				w("\tVPMULL V%d.B8, V%d.B8, V%d.H8", c, s0, prod)
+				w("\tVPMULL2 V%d.B16, V%d.B16, V%d.H8", c, s0, prod+1)
+				w("\tVPMULL V%d.B8, V%d.B8, V%d.H8", c, s1, prod+2)
+				w("\tVPMULL2 V%d.B16, V%d.B16, V%d.H8", c, s1, prod+3)
+				base := 8*half + 4*g
+				for j := range 4 {
+					w("\tVEOR V%d.B16, V%d.B16, V%d.B16", prod+j, base+j, base+j)
+				}
 			}
-			w("\tVEOR V%d.B16, V%d.B16, V%d.B16", at[i], free, free)
-			free, at[i] = at[i], free
 		}
+		w("\tADD $%d, R8\n\tSUBS $1, R9\n\tBNE %ssrc\n", rec, name)
 	}
-	w("\tADD $%d, R8\n\tSUBS $1, R9\n\tBNE %spair\n", 2*rec, name)
 	const low, was = 17, 19
 	for d := range dests {
 		for i := 0; i < 8/dests; i += 2 {
@@ -170,7 +233,11 @@ func sum(dests int) {
 				a := (d*8/dests + i + h) * 2
 				w("\tVUZP1 V%d.B16, V%d.B16, V%d.B16\n\tVUZP2 V%d.B16, V%d.B16, V%d.B16\n\tVUSHR $4, V%d.B16, V%d.B16", a+1, a, low+h, a+1, a, a, a, a+1)
 				w("\tWORD $%#x // PMUL V%d.16B, V%d.16B, V%d.16B", 0x6e209c00|(tab+1)<<16|a<<5|a, a, a, tab+1)
-				w("\tVTBL V%d.B16, [V%d.B16], V%d.B16\n\tVEOR3 V%d.B16, V%d.B16, V%d.B16, V%d.B16\n\tVEOR V%d.B16, V%d.B16, V%d.B16", a+1, tab, a+1, a, a+1, low+h, low+h, low+h, was+h, low+h)
+				if sha3 {
+					w("\tVTBL V%d.B16, [V%d.B16], V%d.B16\n\tVEOR3 V%d.B16, V%d.B16, V%d.B16, V%d.B16\n\tVEOR V%d.B16, V%d.B16, V%d.B16", a+1, tab, a+1, a, a+1, low+h, low+h, low+h, was+h, low+h)
+				} else {
+					w("\tVTBL V%d.B16, [V%d.B16], V%d.B16\n\tVEOR V%d.B16, V%d.B16, V%d.B16\n\tVEOR V%d.B16, V%d.B16, V%d.B16\n\tVEOR V%d.B16, V%d.B16, V%d.B16", a+1, tab, a+1, a, low+h, low+h, a+1, low+h, low+h, low+h, was+h, low+h)
+				}
 			}
 			w("\tFSTPQ (F%d, F%d), %d(R%d)", low, low+1, 16*i, d+2)
 		}
