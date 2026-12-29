@@ -330,5 +330,6 @@ func thawStream(c *Conn, f *frozenStream) *Stream {
 	for _, g := range f.Ahead {
 		s.segs = append(s.segs, segment{off: g.Off, b: g.B})
 	}
+	s.updatePending()
 	return s
 }

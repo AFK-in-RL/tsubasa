@@ -341,6 +341,7 @@ type Conn struct {
 	all          []*Stream    // queueWindowUpdates' own
 	inHand       uint64       // the packet whose frames are being taken, if it is kept (lend)
 	share        atomic.Int64 // what each stream may hold unsent (Config.SendTotal)
+	streamWork   atomic.Int64 // zero rules out both unsent data and sendable stream frames
 	noRoom       atomic.Bool  // there is no memory (Config.Room)
 	thawed       bool         // it was, and has not heard the far end since
 	sentBytes    uint64       // handed to Send, every kind of packet
@@ -839,6 +840,7 @@ func (c *Conn) Open(addr string) (*Stream, error) {
 	}
 	s := newStream(c, c.nextID, addr, true)
 	c.nextID += 2
+	s.updatePending()
 	c.streams[s.id] = s
 	c.mu.Unlock()
 	c.signal()
@@ -1381,6 +1383,7 @@ func (c *Conn) onFrames(frames []frame, now time.Time) {
 			if s := c.stream(f.id); s != nil {
 				s.mu.Lock()
 				s.resetRecv = true
+				s.updatePending()
 				s.writeOffLocked()
 				s.mu.Unlock()
 				s.fail(&ResetError{f.code})
@@ -1817,6 +1820,9 @@ func (c *Conn) hasUnsent() bool {
 	if len(c.dgOut) > 0 {
 		return true
 	}
+	if c.streamWork.Load() == 0 {
+		return false
+	}
 	for _, s := range c.streams {
 		s.mu.Lock()
 		u := !s.resetSent && !s.resetRecv && s.sendNext < s.finOff()
@@ -1846,6 +1852,9 @@ func (c *Conn) wantSend() bool {
 		return true
 	}
 	defer c.mu.Unlock()
+	if c.streamWork.Load() == 0 {
+		return false
+	}
 	left := c.creditLeft()
 	for _, s := range c.streams {
 		s.mu.Lock()
@@ -2552,6 +2561,7 @@ func (c *Conn) fillBehind(b []byte, maxPacket int, frames []sentFrame) ([]byte, 
 func (c *Conn) fillStream(s *Stream, b []byte, maxPacket int, frames []sentFrame) ([]byte, []sentFrame) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	defer s.updatePending()
 	if s.resetSent || s.resetRecv || s.wantReset { // a Close behind the Reset would say that this was all
 		return b, frames
 	}
@@ -2616,6 +2626,7 @@ func (c *Conn) resetStream(s *Stream, code byte) {
 	s.mu.Lock()
 	already := s.resetSent
 	s.resetSent = true
+	s.updatePending()
 	s.writeOffLocked()
 	s.mu.Unlock()
 	if !already {
