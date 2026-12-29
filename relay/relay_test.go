@@ -6,12 +6,15 @@ import (
 	"bytes"
 	"context"
 	"net"
+	"net/netip"
+	"slices"
 	"sync"
 	"testing"
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/link"
+	"github.com/AFK-in-RL/tsubasa/mesh"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
 
@@ -360,5 +363,82 @@ func BenchmarkMultiWireTake(b *testing.B) {
 		if err != nil || got != n {
 			b.Fatalf("Read: got %d err %v", got, err)
 		}
+	}
+}
+
+func TestMeshWaysOrder(t *testing.T) {
+	owner := mesh.NewOwner()
+	names := []string{"self", "a-slow", "b-fast", "c-mid", "dst"}
+	keys := make([]mesh.Key, len(names))
+	ids := make([]mesh.ID, len(names))
+	certs := make([][]byte, len(names))
+	for i, name := range names {
+		keys[i] = mesh.NewKey()
+		ids[i] = keys[i].Public().ID()
+		raw, err := owner.Sign(mesh.Cert{
+			Rank:   uint32(i + 1),
+			Serial: 1,
+			Can:    mesh.Serves,
+			Key:    keys[i].Public(),
+			Name:   name,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		certs[i] = raw
+	}
+	newMap := func(i int) *mesh.Map {
+		m, err := mesh.New(owner.Net(), keys[i], certs...)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return m
+	}
+
+	t0 := time.Unix(1_700_000_000, 0)
+	selfMap := newMap(0)
+	direct := map[mesh.ID]*nodeSession{}
+	nameOf := map[netip.AddrPort]string{}
+	relays := []struct {
+		idx int
+		rtt time.Duration
+	}{
+		{1, 1200 * time.Millisecond}, // two-hop cost 2400 ms (> math.MaxInt32 ns above fast)
+		{2, 20 * time.Millisecond},   // two-hop cost 40 ms
+		{3, 500 * time.Millisecond},  // two-hop cost 1000 ms
+	}
+	for _, r := range relays {
+		id := ids[r.idx]
+		direct[id] = &nodeSession{}
+		nameOf[byWay(id)] = names[r.idx]
+		selfMap.Up(id, t0)
+		selfMap.Measured(mesh.Link{To: id, RTT: r.rtt}, t0)
+
+		rm := newMap(r.idx)
+		rm.Up(ids[4], t0)
+		rm.Measured(mesh.Link{To: ids[4], RTT: r.rtt}, t0)
+		rm.Due(t0, func(mesh.ID) int { return 1200 })
+		for _, msg := range rm.All() {
+			if _, err := selfMap.Add(msg, t0); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	selfMap.Due(t0, func(mesh.ID) int { return 1200 })
+
+	x := &Mesh{m: selfMap}
+	x.direct.Store(&direct)
+
+	got := x.ways(ids[4])
+	want := []netip.AddrPort{byWay(ids[2]), byWay(ids[3])}
+	if !slices.Equal(got, want) {
+		label := func(ps []netip.AddrPort) []string {
+			out := make([]string, len(ps))
+			for i, p := range ps {
+				out[i] = nameOf[p]
+			}
+			return out
+		}
+		t.Fatalf("ways() = %v, want %v", label(got), label(want))
 	}
 }
