@@ -91,7 +91,7 @@ func addSymbol(dst, p []byte, c byte) {
 // long as the longest. An empty one adds nothing.
 func combine(dst []byte, src [][]byte, coeffs []byte) {
 	var lens []int
-	if best != nil && best.group > 0 {
+	if best != nil && best.one {
 		var rest bool
 		lens, rest = lengths(src, len(dst))
 		for _, l := range lens {

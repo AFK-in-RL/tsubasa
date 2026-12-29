@@ -48,7 +48,7 @@ var kernels = append(amxKernels(), []kernel{
 		mul: func(dst, src []byte, c byte) {
 			mulNEON(&nibbles[c], unsafe.SliceData(dst), unsafe.SliceData(src), len(dst))
 		},
-		group: 4},
+		group: 4, one: true},
 	{name: "neon", block: 16, tail: true, usable: true,
 		mulAdd: func(dst, src []byte, c byte) {
 			mulAddNEON(&nibbles[c], unsafe.SliceData(dst), unsafe.SliceData(src), len(dst))

@@ -389,6 +389,80 @@ func TestRepairsAreTheFieldsSums(t *testing.T) {
 	})
 }
 
+func TestCombineMatchesField(t *testing.T) {
+	rng := rand.New(rand.NewSource(37))
+	cases := []struct {
+		name string
+		k    int
+		lens []int
+	}{
+		{"uniform", 32, []int{1200}},
+		{"2len", 32, []int{1200, 64}},
+		{"5len", 32, []int{1200, 800, 400, 128, 64}},
+		{"empty", 8, []int{0}},
+		{"withEmpty", 16, []int{1200, 0, 64}},
+	}
+	for _, tc := range cases {
+		src := make([][]byte, tc.k)
+		for i := range src {
+			src[i] = make([]byte, tc.lens[i%len(tc.lens)])
+			rng.Read(src[i])
+		}
+		coeffs := genCoeffsMixed(23, tc.k)
+		e := symbolSize(src)
+		initDst := make([]byte, e)
+		rng.Read(initDst)
+		want := append([]byte(nil), initDst...)
+		for j, sym := range padded(src, e) {
+			for x, v := range sym {
+				want[x] ^= product(coeffs[j], v)
+			}
+		}
+		dst := wideBuf(e)
+		with(t, func(name string) {
+			copy(dst, initDst)
+			combine(dst, src, coeffs)
+			if !bytes.Equal(dst, want) {
+				t.Fatalf("%s/%s: combine differs from field sum", tc.name, name)
+			}
+			if best == nil || !best.one {
+				if allocs := testing.AllocsPerRun(50, func() { combine(dst, src, coeffs) }); allocs != 0 {
+					t.Fatalf("%s/%s: combine allocated %.1f times/op, want 0", tc.name, name, allocs)
+				}
+			}
+		})
+	}
+}
+
+func BenchmarkAlongCombineMixed(b *testing.B) {
+	cases := []struct {
+		name string
+		lens []int
+	}{
+		{"uniform", []int{1200}},
+		{"2len", []int{1200, 64}},
+		{"5len", []int{1200, 800, 400, 128, 64}},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			rng := rand.New(rand.NewSource(37))
+			const k = 32
+			src := make([][]byte, k)
+			for i := range src {
+				src[i] = make([]byte, tc.lens[i%len(tc.lens)])
+				rng.Read(src[i])
+			}
+			coeffs := genCoeffsMixed(23, k)
+			dst := wideBuf(symbolSize(src))
+			rng.Read(dst)
+			b.ReportAllocs()
+			for b.Loop() {
+				combine(dst, src, coeffs)
+			}
+		})
+	}
+}
+
 // coeffsFor returns the coefficient row of a repair under either scheme.
 func coeffsFor(seed uint32, n int, mixed bool) []byte {
 	out := make([]byte, n)
