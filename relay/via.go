@@ -3,6 +3,7 @@
 package relay
 
 import (
+	"cmp"
 	"context"
 	"encoding/binary"
 	"net"
@@ -188,7 +189,7 @@ func (x *Mesh) ways(to mesh.ID) (by []netip.AddrPort) {
 		}
 		all = append(all, way{n.ID, there.RTT + on.RTT + time.Duration((there.Loss+on.Loss)*float64(link.WayLossCost))})
 	}
-	slices.SortFunc(all, func(a, b way) int { return int(a.cost - b.cost) })
+	slices.SortFunc(all, func(a, b way) int { return cmp.Compare(a.cost, b.cost) })
 	for _, w := range all[:min(len(all), maxWays)] {
 		by = append(by, byWay(w.by))
 	}
