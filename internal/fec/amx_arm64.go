@@ -92,7 +92,7 @@ func amxKernels() []kernel {
 		mul: func(dst, src []byte, c byte) {
 			mulNEON(&nibbles[c], unsafe.SliceData(dst), unsafe.SliceData(src), len(dst))
 		},
-		group: 3, many: sumAMX}}
+		group: 3, one: true, many: sumAMX}}
 }
 
 func init() {

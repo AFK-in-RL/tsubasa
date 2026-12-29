@@ -92,7 +92,7 @@ func addSymbol(dst, p []byte, c byte) {
 func combine(dst []byte, src [][]byte, coeffs []byte) {
 	var seen [4]int
 	var lens []int
-	if best != nil && best.group > 0 {
+	if best != nil && best.one {
 		var n int
 		var rest bool
 		seen, n, rest = lengths4(src, len(dst))

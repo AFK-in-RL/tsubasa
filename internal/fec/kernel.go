@@ -21,9 +21,11 @@ type kernel struct {
 	why    string // when not usable: what the processor lacks
 	mulAdd func(dst, src []byte, c byte)
 	mul    func(dst, src []byte, c byte)
-	// group, where not 0, says the kernel adds every source into one, two or
-	// group destinations at once, over whole runs of 64 bytes (sumRuns).
+	// group, where not 0, says the kernel adds every source into two or group
+	// destinations at once, over whole runs of 64 bytes (sumRuns).
 	group int
+	// one says sumRuns pays for a single destination as well.
+	one bool
 	// lone says that pays for a single source as well.
 	lone bool
 	// coeffs says coeffsWide makes coefficients (fillCoeffsMixed).
