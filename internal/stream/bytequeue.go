@@ -3,6 +3,7 @@
 package stream
 
 import (
+	"math/bits"
 	"sync"
 
 	"github.com/AFK-in-RL/tsubasa/internal/near"
@@ -14,14 +15,31 @@ import (
 // bytes copied for every byte written. Here a byte is copied in and copied
 // out, once each.
 type byteQueue struct {
-	chunks []*[]byte // each queueChunk long but the last, which fills up
+	chunks []*[]byte // each full but the last, which fills up
 	head   int       // bytes of *chunks[0] already taken
 	n      int
 }
 
-const queueChunk = 32 << 10
+// A chunk is as long as what is in the queue, about, up to queueChunk: a request
+// takes no more than it needs.
+const (
+	queueChunk = 32 << 10
+	smallChunk = 4 << 10
+)
 
-var chunkPool = sync.Pool{New: func() any { b := make([]byte, 0, queueChunk); return &b }}
+var chunkPools [4]sync.Pool // of 4, 8, 16 and 32 kB
+
+// poolOf is where chunks for n bytes come from and go, and how long they are.
+func poolOf(n int) (*sync.Pool, int) {
+	i := bits.Len(uint(max(min(n, queueChunk), smallChunk)-1) / smallChunk)
+	return &chunkPools[i], smallChunk << i
+}
+
+func letGo(c *[]byte) {
+	pool, _ := poolOf(cap(*c))
+	*c = (*c)[:0]
+	pool.Put(c)
+}
 
 func (q *byteQueue) len() int { return q.n }
 
@@ -37,8 +55,12 @@ func (q *byteQueue) push(p []byte) {
 				continue
 			}
 		}
-		c := chunkPool.Get().(*[]byte)
-		*c = (*c)[:0]
+		pool, size := poolOf(q.n)
+		c, _ := pool.Get().(*[]byte)
+		if c == nil {
+			b := make([]byte, 0, size)
+			c = &b
+		}
 		q.chunks = append(q.chunks, c)
 	}
 }
@@ -87,8 +109,7 @@ func (q *byteQueue) discard(n int) {
 		}
 		n -= left
 		q.head = 0
-		*c = (*c)[:0]
-		chunkPool.Put(c)
+		letGo(c)
 		q.chunks[0] = nil
 		q.chunks = q.chunks[1:]
 	}
@@ -108,8 +129,7 @@ func (q *byteQueue) read(p []byte) int {
 // reset empties the queue, its chunks going back to the pool.
 func (q *byteQueue) reset() {
 	for _, c := range q.chunks {
-		*c = (*c)[:0]
-		chunkPool.Put(c)
+		letGo(c)
 	}
 	q.chunks, q.head, q.n = nil, 0, 0
 }

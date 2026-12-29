@@ -90,16 +90,12 @@ func addSymbol(dst, p []byte, c byte) {
 // combine adds coeffs[i] times the symbol of each src[i] to dst, which is of wideBuf's and as
 // long as the longest. An empty one adds nothing.
 func combine(dst []byte, src [][]byte, coeffs []byte) {
-	var seen [4]int
 	var lens []int
-	if best != nil && best.one {
-		var n int
-		var rest bool
-		seen, n, rest = lengths4(src, len(dst))
+	if best != nil && best.one && len(src) >= best.few {
+		seen, n, rest := lengths4(src, len(dst))
 		lens = seen[:n]
-		dsts, cs := [1][]byte{dst}, [1][]byte{coeffs}
 		for _, l := range lens {
-			sumBy(dsts[:], src, cs[:], wide(l+symLenHdr), l)
+			sumBy([][]byte{dst}, src, [][]byte{coeffs}, wide(l+symLenHdr), l)
 		}
 		if !rest {
 			return

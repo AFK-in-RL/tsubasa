@@ -74,7 +74,7 @@ func SetupTun(name, addr string, mtu int) error {
 	if err := validateInterfaceName(name); err != nil {
 		return err
 	}
-	if err := validateMTU(mtu); err != nil {
+	if err := ValidateMTU(mtu); err != nil {
 		return err
 	}
 	v4, v6, err := tunAddrs(addr)

@@ -108,6 +108,14 @@ type Config struct {
 	// it. (What is sent and not yet at the far end is bounded by the far
 	// end's windows.)
 	SendBuffer int
+	// SendTotal, if it is set, bounds what all the streams hold unsent, together: each
+	// that has something may have as much as the others of them, and 32 kB in any case.
+	SendTotal int
+	// Room, if it is set, says for how many more bytes there is memory, and whether more is in use
+	// than there is. The peer may send no further ahead than that and what is held already make,
+	// where it is less than ConnWindow, but an eighth of ConnWindow's credit in any case. While memory is
+	// full nothing is taken that comes ahead of a gap (ahead), nor more of a writer (Stream.room).
+	Room func() (left uint64, full bool)
 	// MaxAckDelay is how long a receiver may hold an acknowledgement back.
 	MaxAckDelay time.Duration
 	// MaxStreams bounds the streams the peer may have open at once; one more is
@@ -164,6 +172,9 @@ func (c *Config) defaults() {
 	}
 	if c.StreamWindow == 0 {
 		c.StreamWindow, c.streamTop = c.ConnWindow/4, c.ConnWindow/2
+		if c.Room != nil { // the window is little, and one download is most of what a phone has at a time
+			c.streamTop = c.ConnWindow / 4 * 3
+		}
 	}
 	c.streamTop = max(c.streamTop, c.StreamWindow)
 	if c.SendBuffer == 0 {
@@ -326,9 +337,13 @@ type Conn struct {
 	strange      bool        // the far end may be another than was heard here (Ping), and has not been heard since
 	dumpReq      chan chan string
 	freezeReq    chan chan *Frozen
-	halted       atomic.Bool // it is to be frozen (freeze.go)
-	thawed       bool        // it was, and has not heard the far end since
-	sentBytes    uint64      // handed to Send, every kind of packet
+	halted       atomic.Bool  // it is to be frozen (freeze.go)
+	all          []*Stream    // queueWindowUpdates' own
+	inHand       uint64       // the packet whose frames are being taken, if it is kept (lend)
+	share        atomic.Int64 // what each stream may hold unsent (Config.SendTotal)
+	noRoom       atomic.Bool  // there is no memory (Config.Room)
+	thawed       bool         // it was, and has not heard the far end since
+	sentBytes    uint64       // handed to Send, every kind of packet
 	sentPackets  uint64
 	turns        [3]uint64  // turns of the loop: for a packet, for the timer, for anything else
 	flushes      uint64     // calls of SendBatch
@@ -501,6 +516,7 @@ func newConn(cfg Config) *Conn {
 		lastRecv:    time.Now(),
 		spare:       buffers{most: int(cfg.ConnWindow / (8 * 1400))},
 	}
+	c.share.Store(int64(cfg.SendBuffer))
 	if cfg.Client {
 		c.nextID = 1
 	} else {
@@ -1094,6 +1110,7 @@ func (c *Conn) rest() {
 	}
 	c.recvAdvance(w)
 	c.store.slots = slices.Clone(c.store.slots)
+	c.store.room = nil
 	c.arr.rest()
 	for _, o := range c.arr.by {
 		if o != nil {
@@ -1150,7 +1167,7 @@ func (c *Conn) onPacketOn(path uint8, p []byte, now time.Time) (kept bool) {
 		// being held. A repair is held by its stripe, however far above the
 		// watermark its own number is: the oldest stripe must never keep out
 		// what it waits for.
-		if (isMember && (c.store.held > c.recvCap() || !c.setFits(of, pn))) || (repair != nil && !isMember && !c.setFits(repair.off, repair.off+repair.max)) {
+		if (isMember && (c.store.held > c.recvCap() || !c.setFits(of, pn))) || (repair != nil && !isMember && !c.setFits(repair.off, repair.off+repair.max)) || (c.noRoom.Load() && c.ahead(frames)) {
 			return false
 		}
 		var keep []byte
@@ -1166,13 +1183,16 @@ func (c *Conn) onPacketOn(path uint8, p []byte, now time.Time) (kept bool) {
 		}
 	}
 	// One that has gone by another path than its stripe's as well says nothing of that.
+	begun := false // its stripe has, with it
 	if i, ok := c.findSet(of); ok && isMember && !again {
 		set := c.sets[i]
 		if c.reads312() { // else its stripes go one after another, whatever path they come by
 			set.path = path
 		}
 		gap = index > set.next
-		set.next = max(set.next, index+1)
+		if begun = set.next == 0; index >= set.next {
+			set.next, set.last = index+1, pn
+		}
 	}
 	// The sender waits to hear of a number given up, and of one it was told
 	// was missing that came after all. Of a packet that is only out of
@@ -1205,11 +1225,51 @@ func (c *Conn) onPacketOn(path uint8, p []byte, now time.Time) (kept bool) {
 	if dup {
 		return false
 	}
+	if kept {
+		c.inHand = pn
+	}
 	c.onFrames(frames, now)
+	c.inHand = 0
 	if isMember && len(c.sets) > 0 {
-		c.setsOnData(of, now)
+		c.setsOnData(of, begun, now)
 	}
 	return kept
+}
+
+// ahead says that all that a packet brings is behind a gap. (How far ahead the peer may send
+// cannot be taken back, and it all came at once when a phone went from one network to another:
+// lost, it comes again, while the system ends a VPN that takes too much.)
+func (c *Conn) ahead(frames []frame) bool {
+	data := false
+	for i := range frames {
+		switch f := &frames[i]; f.typ {
+		case fTally, fMember:
+		case fStream:
+			s := c.stream(f.id)
+			if data = true; s == nil || f.off <= s.recvNext {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return data
+}
+
+// lend is the buffer of the packet in hand, for a segment of n bytes of it to be
+// in: nil, and it is to have a copy, if the packet is not kept or is mostly something else.
+func (c *Conn) lend(n int) *lent {
+	if c.inHand == 0 || n < wholeBuffer {
+		return nil
+	}
+	sl := c.store.slot(c.inHand)
+	if sl == nil || sl.b == nil {
+		return nil
+	}
+	if sl.lent == nil {
+		sl.lent = &lent{sl.b, 1}
+	}
+	return sl.lent
 }
 
 // memberOf reads from a packet's frames which stripe it is of, by the
@@ -1428,7 +1488,7 @@ func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
 	}
 	if end > s.recvNext && len(data) > 0 {
 		if off > s.recvNext {
-			s.keepSegment(off, data, &c.spare) // ahead of a gap
+			s.keepSegment(off, data, c.lend(len(data)), &c.spare) // ahead of a gap
 		} else {
 			s.deliverLocked(data[s.recvNext-off:])
 			// Pull in the kept segments the stream now reaches, in order of
@@ -1441,9 +1501,7 @@ func (c *Conn) onStreamData(s *Stream, off uint64, data []byte, fin bool) {
 				if e := sg.off + uint64(len(sg.b)); e > s.recvNext {
 					s.deliverLocked(sg.b[s.recvNext-sg.off:])
 				}
-				if len(sg.b) >= wholeBuffer {
-					c.spare.put(sg.b)
-				}
+				sg.release(&c.spare)
 			}
 			if len(s.segs) == 0 {
 				s.segs = nil
@@ -2304,13 +2362,17 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	}
 	c.ready = c.ready[:0]
 	c.mu.Lock()
-	ss := make([]*Stream, 0, len(c.streams))
+	ss := c.all[:0]
 	for _, s := range c.streams {
 		ss = append(ss, s)
 	}
 	c.mu.Unlock()
+	c.all = ss
+	defer clear(ss)
 	var consumed uint64
 	var resets, finished []*Stream
+	var filling int
+	share := int(c.share.Load())
 	for _, s := range ss {
 		s.mu.Lock()
 		if s.finished() {
@@ -2325,7 +2387,14 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 		consumed += s.consumedTotal()
 		if !s.resetSent && !s.resetRecv {
 			c.backlog += s.finOff() - s.sendNext
-			c.long = c.long || s.sendQ.len() > c.cfg.SendBuffer/2 // almost_full: its writer is ahead of the path, and there is more to come
+			if s.sendQ.len() > 0 {
+				filling++
+			}
+			c.long = c.long || s.sendQ.len() > share/2 // almost_full: its writer is ahead of the path, and there is more to come
+			if s.waits && s.room() > 0 {
+				s.waits = false
+				s.cond.Broadcast()
+			}
 		}
 		s.lately >>= trips
 		s.answer -= min(s.answer, uint64(trips)*c.worth/16)
@@ -2341,6 +2410,9 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 		}
 		s.mu.Unlock()
 	}
+	if c.cfg.SendTotal > 0 {
+		c.share.Store(int64(min(c.cfg.SendBuffer, max(c.cfg.SendTotal/max(filling, 1), queueChunk))))
+	}
 	slices.SortFunc(c.ready, func(a, b *Stream) int { return cmp.Compare(b.lately, a.lately) })
 	for _, s := range resets {
 		s.mu.Lock()
@@ -2355,7 +2427,13 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	c.mu.Unlock()
 	c.connConsumed = c.connConsumedBase + consumed
 	c.reap(finished)
-	if next := c.connConsumed + c.cfg.ConnWindow; next >= c.connRecvMax+max(c.free()/creditStep, 1) {
+	window, held := c.cfg.ConnWindow, c.cfg.ConnWindow-c.free()
+	if c.cfg.Room != nil {
+		left, full := c.cfg.Room()
+		window = min(window, max(held+left, window/8))
+		c.noRoom.Store(full)
+	}
+	if next := c.connConsumed + window; next >= c.connRecvMax+max((window-min(held, window))/creditStep, 1) {
 		c.connRecvMax = next
 		c.ctrl = append(c.ctrl, ctrlFrame{typ: fMaxData, id: 0, max: c.connRecvMax})
 	}

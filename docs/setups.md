@@ -12,6 +12,7 @@ last column is where the speed on a bad path comes from
 | every device at home, the TV and the console too | yamabiko on the router ([OpenWrt](https://github.com/AFK-in-RL/yamabiko/blob/main/deploy/yamabiko-openwrt.md)), or on another Linux machine with `[gateway]` | `tsubasa-tun` with `-streams` | **streams** |
 | all traffic of a server or a small box, nothing sorted | `tsubasa-tun -mode client` | `tsubasa-tun` | packets |
 | your own machines, each reaching the others | yamabiko with `[mesh]` | the same, or `tsubasa-tun` with `-mesh` | **streams** |
+| somebody to come to your server by another of yours, which reads nothing | yamabiko, with `via=` in its link | `tsubasa-tun` with `-streams` and `-mesh`, on both | **streams** |
 | clients of one server reaching each other | yamabiko, with `let-in = true` to be reached, or `tsubasa-tun -mode client` | `tsubasa-tun` with `-client-to-client` | packets |
 | one application's UDP: a WireGuard peer, a game | `tsubasa-client` | `tsubasa-server` | packets |
 
@@ -19,6 +20,7 @@ last column is where the speed on a bad path comes from
 - [The server for it](#the-server-for-it)
 - [Hosts that are not an ordinary server](#hosts-that-are-not-an-ordinary-server)
 - [More than one way to the server](#more-than-one-way-to-the-server)
+- [By way of another server](#by-way-of-another-server)
 - [Machines that reach each other](#machines-that-reach-each-other)
 - [When it is slow](#when-it-is-slow)
 - [When it does not come up](#when-it-does-not-come-up)
@@ -111,6 +113,36 @@ that is to be reached by the other has a route there for its address, made befor
 `ip route add 203.0.113.9 via 192.0.2.1 dev wan2`. yamabiko leaves it as it is, and one for a
 network in `route.direct` too. 313.33 takes them out; with that one a table of its own does it:
 `ip route add default via 192.0.2.1 dev wan2 table 100` and `ip rule add to 203.0.113.9 lookup 100`.
+
+## By way of another server
+
+One server, `near`, has the good line to you, and another, `rome`, the line out that you want. Make the two one
+network ([below](#machines-that-reach-each-other)); what is left depends on who goes out there.
+
+- **You.** Bring your computer into the network as well, and take `near>rome.internal` for its exit, on
+  yamabiko's panel or in a rule. `near` reads nothing.
+- **All clients of `near`**, with nothing changed at their end: `-out rome` there. It opens their
+  connections, so it sees where they go.
+- **Somebody else, and `near` is to read nothing.** They have a password at each server. In
+  `near`'s `-peers` file it leads on, and in `rome`'s it has their addresses, as any client's:
+
+  ```
+  # at near
+  [friend]
+  password = "one long random secret"
+  to = "rome"
+
+  # at rome
+  [friend]
+  password = "another one"
+  ips = ["10.9.0.7"]
+  ```
+
+  The link for them is printed at `rome`: the command that it runs with, and `-link`, the address of
+  `near`, and `-via-password 'one long random secret'`. It goes into yamabiko as any link does.
+
+[How it works](how-it-works.md#a-network-of-ones-own-machines) has more of all three. A host that is to
+be a relay and nothing else, of nobody's network, runs `tsubasa-middle`.
 
 ## Machines that reach each other
 

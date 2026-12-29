@@ -103,7 +103,7 @@ sum1column:
 	MOVD R5, R9
 	CBNZ R15, sum1odd
 	PCALIGN $32
-sum1pair:
+sum1turn:
 	MOVD 16(R8), R12
 	FMOVQ 0(R8), F21
 	WORD $0xf8b86980 // PRFM PLDL1KEEP, [X12, X24]
@@ -195,7 +195,7 @@ sum1odd:
 	VEOR V16.B16, V0.B16, V0.B16
 	ADD $64, R8
 	SUBS $1, R9
-	BNE sum1pair
+	BNE sum1turn
 
 	FLDPQ 0(R0), (F19, F20)
 	VUZP1 V1.B16, V0.B16, V17.B16
@@ -354,7 +354,7 @@ sum2column:
 	MOVD R5, R9
 	CBNZ R15, sum2odd
 	PCALIGN $32
-sum2pair:
+sum2turn:
 	MOVD 32(R8), R12
 	FLDPQ 0(R8), (F21, F22)
 	WORD $0x3ce66991 // LDR Q17, [X12, X6]
@@ -434,7 +434,7 @@ sum2odd:
 	VEOR V16.B16, V0.B16, V0.B16
 	ADD $96, R8
 	SUBS $1, R9
-	BNE sum2pair
+	BNE sum2turn
 
 	FLDPQ 0(R0), (F19, F20)
 	VUZP1 V1.B16, V0.B16, V17.B16
@@ -520,10 +520,10 @@ sum2odd:
 sum2done:
 	RET
 
-// Base ARMv8.0-A ASIMD (no SHA-3 / EOR3): byte PMULL/PMULL2 and PMUL are
-// mandatory in ARMv8.0-A. Pipelining four products into V24..V27 before four
-// EORs widens the multiply-to-XOR dependency distance (measured on
-// Cortex-A53), and sum2NEON prefetches the next 64-byte line.
+// The same for processors that have no EOR3. One that takes instructions in
+// their order (Cortex-A53) would wait for each product before it is added: so
+// four are made back to back, a beat each, in V24 to V27, and then added, and the
+// sums stay where they are.
 
 // func sum1NEON(dst *byte, srcs *[]byte, coefs *byte, k, n int)
 TEXT ·sum1NEON(SB), 0, $1216-40
@@ -595,7 +595,7 @@ sum1NEONcolumn:
 	MOVD R4, R8
 	MOVD R5, R9
 	PCALIGN $32
-sum1NEONsrc:
+sum1NEONturn:
 	MOVD 16(R8), R12
 	FMOVQ 0(R8), F21
 	WORD $0xf8b86980 // PRFM PLDL1KEEP, [X12, X24]
@@ -642,7 +642,7 @@ sum1NEONsrc:
 	VEOR V27.B16, V15.B16, V15.B16
 	ADD $32, R8
 	SUBS $1, R9
-	BNE sum1NEONsrc
+	BNE sum1NEONturn
 
 	FLDPQ 0(R0), (F19, F20)
 	VUZP1 V1.B16, V0.B16, V17.B16
@@ -802,7 +802,7 @@ sum2NEONcolumn:
 	MOVD R4, R8
 	MOVD R5, R9
 	PCALIGN $32
-sum2NEONsrc:
+sum2NEONturn:
 	MOVD 32(R8), R12
 	FLDPQ 0(R8), (F21, F22)
 	WORD $0xf8b86980 // PRFM PLDL1KEEP, [X12, X24]
@@ -844,7 +844,7 @@ sum2NEONsrc:
 	VEOR V27.B16, V15.B16, V15.B16
 	ADD $48, R8
 	SUBS $1, R9
-	BNE sum2NEONsrc
+	BNE sum2NEONturn
 
 	FLDPQ 0(R0), (F19, F20)
 	VUZP1 V1.B16, V0.B16, V17.B16

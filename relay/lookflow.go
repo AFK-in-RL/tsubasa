@@ -232,16 +232,22 @@ func (f *lookFlow) wake() {
 	}
 }
 
+// goes has the flow there for what goes out now. Caller holds f.mu.
+func (f *lookFlow) goes() error {
+	if f.closed {
+		return net.ErrClosed
+	}
+	if !f.crossed() {
+		return f.comeBack()
+	}
+	return nil
+}
+
 func (f *lookFlow) Write(p []byte) (int, error) {
 	f.mu.Lock()
 	defer f.mu.Unlock()
-	if f.closed {
-		return 0, net.ErrClosed
-	}
-	if !f.crossed() {
-		if err := f.comeBack(); err != nil {
-			return 0, err
-		}
+	if err := f.goes(); err != nil {
+		return 0, err
 	}
 	if err := f.put(p); err != nil {
 		return 0, err

@@ -144,6 +144,10 @@ type pathState struct {
 	est   *cc.Estimator // this end's sending on the path: its account, from the peer's reports, and its rate
 	fates fates         // and what becomes of the packets, where repairs go by that (along)
 	reach reach         // and how long they may be
+	young atomic.Int32  // how many long ones are to go before any is longer than Link.grows
+
+	// By the peer's last report on it, under Link.clock: how many packets short of the number it is of, and the bytes.
+	missing, reached uint64
 
 	// Received on the path.
 	high     uint64    // highest counter
@@ -179,9 +183,11 @@ type Link struct {
 
 	pmu          sync.RWMutex
 	p            sizing.Params
-	baseMaxWire  int      // what the next two, and what arrives, leave (sizeLocked)
-	given        int      // MaxWire as the configuration has it, or the peer
-	known        int      // and how long a datagram may be by what the system knows of the way; 0: any
+	baseMaxWire  int // what the next two, and what arrives, leave (sizeLocked)
+	given        int // MaxWire as the configuration has it, or the peer
+	known        int // and how long a datagram may be by what the system knows of the way; 0: any
+	grows        int // GrowsFrom, or, never, Short; 0: they are as long as they may be
+	never        bool
 	sizedFor     *[]uint8 // the paths that baseMaxWire is by
 	fecOn        bool
 	obfsOverhead int // extra wire bytes the outer obfuscation adds (0 if off)
@@ -242,10 +248,15 @@ type Link struct {
 	// One state per path of the session. A link that was given one wire uses
 	// path 0 alone.
 	paths [crypto.MaxPaths]*pathState
-	ps    pathSet    // which paths this end sends on
-	ctl   control    // what the ends tell each other beside the traffic (fields.go)
-	epoch time.Time  // zero of the clock this end reports arrivals on
-	rmu   sync.Mutex // guards every path's receive side (for the ACKs we send)
+	ps    pathSet   // which paths this end sends on
+	ctl   control   // what the ends tell each other beside the traffic (fields.go)
+	epoch time.Time // zero of the clock this end reports arrivals on
+	clock struct {  // the peer's (whole)
+		mu   sync.Mutex
+		said uint64 // microseconds
+		at   time.Time
+	}
+	rmu sync.Mutex // guards every path's receive side (for the ACKs we send)
 	// retold is the paths the layer above last had reports go on with its
 	// own (ReportNow): they go there again when it says its last again.
 	// Under rmu.
@@ -266,6 +277,8 @@ type Link struct {
 	greet      atomic.Uint32 // the paths nothing has gone on by itself yet (greeting), a bit each
 	vanished   atomic.Int32  // Vanished
 	reachNews  atomic.Int32  // Reached
+	after      atomic.Pointer[after]
+	longs      atomic.Uint32 // BothWays
 	probed     atomic.Bool   // a PROBE has come: the next report says which packets have
 	asking     atomic.Bool   // some path is asked how long a datagram may be, or has said (reach)
 	wantThen   atomic.Int64  // WantReportsOfData
@@ -482,7 +495,8 @@ func (l *Link) SetWindow(win sizing.Window, maxWire int) error {
 	if maxWire > 0 {
 		l.given = maxWire
 	}
-	if err := l.setLocked(win, l.mostLocked()); err != nil {
+	most, now := l.mostLocked()
+	if err := l.setLocked(win, most, now); err != nil {
 		l.given = was
 		return err
 	}
@@ -614,9 +628,13 @@ func (l *Link) sealAs(dst []byte, path uint8, pl []byte, flags byte, traffic, fi
 		}
 		return out, ctr
 	}
-	l.paths[path].est.OnSend(ctr, len(wire), now, kind, asks)
+	p := l.paths[path]
+	p.est.OnSend(ctr, len(wire), now, kind, asks)
+	if len(wire) >= growsLong && p.young.Load() > 0 && p.young.Add(-1) == 0 {
+		l.resize()
+	}
 	if l.along != nil && l.along.wants.Load() {
-		l.paths[path].fates.went(crypto.ParseCounter(ctr).Number, now)
+		p.fates.went(crypto.ParseCounter(ctr).Number, now)
 	}
 	if traffic {
 		l.ps.noteSend(path, len(wire), now)
@@ -688,7 +706,8 @@ func (l *Link) Encode(app []byte) ([][]byte, error) {
 		l.crosses(now)
 	}
 
-	chunks, short, err := planned(p, l.heads().data, len(app))
+	var one [1]sizing.Chunk
+	chunks, short, err := planned(one[:], p, l.heads().data, len(app))
 	if err != nil {
 		return nil, err
 	}
@@ -701,7 +720,7 @@ func (l *Link) Encode(app []byte) ([][]byte, error) {
 		return nil, err
 	}
 	if l.along != nil {
-		return l.encodeAlong(inners, now), nil
+		return l.encodeAlong(inners, anyPath, now), nil
 	}
 	limit := 0 // the generation's size, when it is not the usual one
 	if fecOn {
@@ -798,8 +817,9 @@ func (l *Link) Whole(n int) bool {
 	l.pmu.RLock()
 	p := l.p
 	l.pmu.RUnlock()
-	_, _, ok, err := plannedOne(p, l.heads().data, n)
-	return err == nil && ok
+	var one [1]sizing.Chunk
+	chunks, _, err := planned(one[:], p, l.heads().data, n)
+	return err == nil && len(chunks) == 1 && !chunks[0].Frag
 }
 
 // aloneRate is how many bytes a second go with repairs of their own, sent with them, and
@@ -1025,7 +1045,7 @@ func (l *Link) mostIn(hdr int) int {
 // one that does not they go by themselves.
 func (l *Link) Owed() int {
 	if owed := l.ctl.owed.Load(); owed != 0 {
-		n := 2 + frame.AckLen
+		n := l.reportLen()
 		if l.along != nil || l.probed.Load() {
 			n += frame.CameLen
 		}
@@ -1039,11 +1059,16 @@ func (l *Link) Owed() int {
 // application datagrams: the stream layer repairs and orders its own.
 // filler: the packet has nothing in it that was waiting to be sent.
 func (l *Link) EncodeStream(token uint32, pkt []byte, filler bool) ([]byte, error) {
+	return l.AppendStream(nil, l.PathOnward(), token, pkt, filler, time.Now())
+}
+
+// PathOnward is the path for a stream packet that chooses none itself, as one of a session that this one carries.
+func (l *Link) PathOnward() uint8 {
 	path := l.ps.pickSteady()
 	if l.ps.doubt.Load()>>path&1 != 0 {
 		path = l.ps.pick()
 	}
-	return l.AppendStream(nil, path, token, pkt, filler, time.Now())
+	return path
 }
 
 // AppendStream is EncodeStream onto dst, of a packet that goes on path at now:
@@ -1052,20 +1077,21 @@ func (l *Link) AppendStream(dst []byte, path uint8, token uint32, pkt []byte, fi
 	if l.PQPending() {
 		return nil, ErrNotReady
 	}
-	chunk, short, ok, err := plannedOne(l.wholeParams(frame.StreamHdr), l.streamHdr(token), len(pkt))
+	var one [1]sizing.Chunk
+	chunks, short, err := planned(one[:], l.wholeParams(frame.StreamHdr), l.streamHdr(token), len(pkt))
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if len(chunks) != 1 || chunks[0].Frag {
 		return nil, fmt.Errorf("link: stream packet of %d B does not fit one datagram", len(pkt))
 	}
 	l.said.add(token)
 	at := len(dst) + l.sess.HeaderSize()
-	dst = slices.Grow(dst, l.sess.Overhead()+max(chunk.PadTo, frame.StreamHdr+len(pkt)))
+	dst = slices.Grow(dst, l.sess.Overhead()+max(chunks[0].PadTo, frame.StreamHdr+len(pkt)))
 	var f []byte
 	if short {
 		f = frame.AppendStreamShort(dst[:at], token, pkt)
-	} else if f, err = frame.AppendStream(dst[:at], token, pkt, chunk.PadTo); err != nil {
+	} else if f, err = frame.AppendStream(dst[:at], token, pkt, chunks[0].PadTo); err != nil {
 		return nil, err
 	}
 	if !filler && l.ps.watched() {
@@ -1084,14 +1110,14 @@ func (l *Link) EncodeMap(msgs []byte) ([]byte, error) {
 	if l.PQPending() {
 		return nil, ErrNotReady
 	}
-	chunk, ok, err := l.wholeParams(frame.MapHdr).PlanOne(len(msgs))
+	chunks, err := l.wholeParams(frame.MapHdr).Plan(nil, len(msgs))
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if len(chunks) != 1 || chunks[0].Frag {
 		return nil, fmt.Errorf("link: %d B for the map do not fit one datagram", len(msgs))
 	}
-	return l.seal(frame.BuildMap(msgs, chunk.PadTo)), nil
+	return l.seal(frame.BuildMap(msgs, chunks[0].PadTo)), nil
 }
 
 // MaxVia is the longest datagram EncodeVia takes, which seals one that goes on by
@@ -1110,62 +1136,76 @@ func (l *Link) BetweenNodes(room int) {
 }
 
 func (l *Link) EncodeVia(node [8]byte, how uint8, datagram []byte) ([]byte, error) {
-	if l.PQPending() {
-		return nil, ErrNotReady
-	}
-	path, ok := l.ps.pickDirect()
+	path, ok := l.DirectPath()
 	if !ok {
 		return nil, ErrNoWay
 	}
+	return l.AppendVia(nil, path, node, how, datagram, time.Now())
+}
+
+// DirectPath is the path that EncodeVia takes, if there is one.
+func (l *Link) DirectPath() (uint8, bool) { return l.ps.pickDirect() }
+
+// AppendVia is EncodeVia onto dst, as AppendStream is EncodeStream.
+func (l *Link) AppendVia(dst []byte, path uint8, node [8]byte, how uint8, datagram []byte, now time.Time) ([]byte, error) {
+	if l.PQPending() {
+		return nil, ErrNotReady
+	}
 	p := l.wholeParams(frame.ViaHdr)
 	p.MaxWire += l.viaRoom
-	chunk, ok, err := p.PlanOne(len(datagram))
+	var one [1]sizing.Chunk
+	chunks, err := p.Plan(one[:], len(datagram))
 	if err != nil {
 		return nil, err
 	}
-	if !ok {
+	if len(chunks) != 1 || chunks[0].Frag {
 		return nil, fmt.Errorf("link: a datagram of %d B to go on does not fit one", len(datagram))
 	}
-	head := l.sess.HeaderSize()
-	b := make([]byte, head, l.sess.Overhead()+max(chunk.PadTo, frame.ViaHdr+len(datagram)))
-	f, err := frame.AppendVia(b, node, how, datagram, chunk.PadTo)
+	at := len(dst) + l.sess.HeaderSize()
+	dst = slices.Grow(dst, l.sess.Overhead()+max(chunks[0].PadTo, frame.ViaHdr+len(datagram)))
+	f, err := frame.AppendVia(dst[:at], node, how, datagram, chunks[0].PadTo)
 	if err != nil {
 		return nil, err
 	}
 	// It does not make this a link in use (noteData), whose further paths are kept
 	// measured: some go by way of other nodes, whose links would be in use for
 	// that, and so on, and none ever at rest.
-	out, _ := l.sealAs(b[:0], path, f[head:], 0, true, false, time.Now())
+	out, _ := l.sealAs(dst, path, f[at:], 0, true, false, now)
 	return out, nil
+}
+
+// EncodeViaKept is EncodeVia of a datagram that is repaired on this link as the application's are,
+// for its ends leave that to the ways that it goes. It is put in no order.
+func (l *Link) EncodeViaKept(node [8]byte, how uint8, datagram []byte) ([][]byte, error) {
+	path, ok := l.ps.pickDirect()
+	if l.along == nil || !ok || l.PQPending() || len(datagram) > l.mostIn(frame.SourceHdr+frame.ViaHdr)+l.viaRoom {
+		w, err := l.EncodeVia(node, how, datagram)
+		if err != nil {
+			return nil, err
+		}
+		return [][]byte{w}, nil
+	}
+	f, err := frame.AppendVia(make([]byte, frame.SourceHdr, frame.SourceHdr+frame.ViaHdr+len(datagram)), node, how, datagram, 0)
+	if err != nil {
+		return nil, err
+	}
+	return l.encodeAlong([][]byte{f}, int(path), time.Now()), nil
 }
 
 // ErrNoWay is of a datagram to go by a path that ends at the peer, when none does.
 var ErrNoWay = errors.New("link: no path to the peer but by way of another node")
 
-// plannedOne is planned when only a single unfragmented datagram is accepted.
-func plannedOne(p sizing.Params, hdr, n int) (chunk sizing.Chunk, short, ok bool, err error) {
-	long := p.DataHdr
-	if p.DataHdr = hdr; hdr < long {
-		if chunk, ok, err = p.PlanOne(n); err != nil || !ok || chunk.PadTo == hdr+n {
-			return chunk, true, ok, err
-		}
-		p.DataHdr = long
-	}
-	chunk, ok, err = p.PlanOne(n)
-	return chunk, false, ok, err
-}
-
 // planned is p.Plan of n bytes for a frame whose header is p's or, in its short form, hdr
 // long: in that one, unless it is to be padded, which only the other tells from data.
-func planned(p sizing.Params, hdr, n int) (chunks []sizing.Chunk, short bool, err error) {
+func planned(into []sizing.Chunk, p sizing.Params, hdr, n int) (chunks []sizing.Chunk, short bool, err error) {
 	long := p.DataHdr
 	if p.DataHdr = hdr; hdr < long {
-		if chunks, err = p.Plan(n); err != nil || len(chunks) != 1 || chunks[0].Frag || chunks[0].PadTo == hdr+n {
+		if chunks, err = p.Plan(into, n); err != nil || len(chunks) != 1 || chunks[0].Frag || chunks[0].PadTo == hdr+n {
 			return chunks, true, err
 		}
 		p.DataHdr = long
 	}
-	chunks, err = p.Plan(n)
+	chunks, err = p.Plan(into, n)
 	return chunks, false, err
 }
 
@@ -1333,13 +1373,14 @@ func (l *Link) sealRepairLocked(it repairItem, win sizing.Window) []byte {
 	if it.R > math.MaxUint8 {
 		hdr = frame.FecRepairHdr
 	}
-	chunk, short, ok, err := plannedOne(rp, hdr, int(it.E))
+	var one [1]sizing.Chunk
+	plan, short, err := planned(one[:], rp, hdr, int(it.E))
 	if short {
 		return l.seal(frame.BuildFecRepairShort(it.Gen, it.K, uint8(it.R), it.coded))
 	}
 	padTo := 0
-	if err == nil && ok {
-		padTo = chunk.PadTo
+	if err == nil && len(plan) == 1 {
+		padTo = plan[0].PadTo
 	}
 	return l.seal(frame.BuildFecRepair(it.Gen, it.K, it.E, it.Seed, it.coded, padTo))
 }
@@ -1684,8 +1725,8 @@ func (l *Link) sealNack(entries []frame.NackEntry) []byte {
 		Policy:   sizing.PadUp,
 	}
 	padTo := frame.NackHdr + payload
-	if chunk, ok, err := rp.PlanOne(payload); err == nil && ok {
-		padTo = chunk.PadTo
+	if plan, err := rp.Plan(nil, payload); err == nil && len(plan) == 1 {
+		padTo = plan[0].PadTo
 	}
 	pl, err := frame.BuildNack(entries, padTo)
 	if err != nil {
@@ -1839,6 +1880,9 @@ func (l *Link) opened(room []Event, pl []byte, packet crypto.Packet, wire []byte
 		}
 		p.pkts++
 		p.bytes += uint64(len(wire))
+		if len(wire) >= crypto.ThirdMost {
+			l.long(longCame, now)
+		}
 		// A report is owed, under the lock one is made under so that neither
 		// loses the other's: to an end that asks now, and to one that wants
 		// them every so often, when that long has passed. Not for a
@@ -2097,9 +2141,11 @@ func (l *Link) came(seq uint32) {
 	}
 }
 
-// routeData delivers a (non-FEC) DATA, or reassembles a FRAG.
+// routeData delivers a (non-FEC) DATA, or reassembles a FRAG; and a VIA that was repaired (EncodeViaKept).
 func (l *Link) routeData(f frame.Frame) []Event {
 	switch f.Type {
+	case frame.TypeVia:
+		return []Event{{Type: EventVia, Data: append([]byte(nil), f.Data...), Node: f.Node, How: uint8(f.How)}}
 	case frame.TypeData:
 		return []Event{{Type: EventData, Data: append([]byte(nil), f.Data...), Seq: f.Seq}}
 	case frame.TypeFrag:

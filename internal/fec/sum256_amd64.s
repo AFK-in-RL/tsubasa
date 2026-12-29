@@ -8,8 +8,8 @@
 // Many sources into two or four destinations: dst[j] ^= c[i][j]*srcs[i], over
 // n bytes, 32 at least. As much of the destinations as there are registers
 // for is summed at a time, every source read once for all of them, and
-// written back once. What is past the last whole 32 bytes is the last 32
-// with the others masked out.
+// written back once. What is past the last whole 32 bytes, a beat, is one
+// more: the last 32 with the others masked out.
 //
 // AX is the table: of matrices, or of the products of nibbles. The sources'
 // addresses are at SI, their coefficients, four bytes to each, at R9. The

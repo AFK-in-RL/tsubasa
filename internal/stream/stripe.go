@@ -891,6 +891,11 @@ func (c *Conn) quiet(now time.Time, held bool) {
 	}
 	if c.quietDue.IsZero() {
 		c.quietDue, c.quietHeld = now.Add(stripeQuiet), held
+		if full, n := c.pv.MSS, c.cfg.MaxPacket()+c.cfg.Overhead; held && n < full*15/16 {
+			// Each such stop lets another packet by (behindTail). They are shorter just now than the
+			// path takes, and go so much oftener.
+			c.quietDue = now.Add(stripeQuiet * time.Duration(n) / time.Duration(full))
+		}
 	} else if !held {
 		c.quietHeld = false
 	}
@@ -1029,14 +1034,16 @@ func (o *odds) coveredCut(p float64, cut, need, srcs, reps int) float64 {
 type recvStore struct {
 	base  uint64 // the watermark
 	slots []recvSlot
-	held  int // bytes kept
+	room  []recvSlot // that slots is in, further along as the watermark moves
+	held  int        // bytes kept
 }
 
 type recvSlot struct {
-	got   bool
 	b     []byte // the packet as it came, while its stripe may want it
+	lent  *lent  // and a stream has some of it too
 	first uint64 // the first packet of the stripe it is of, if it is of one (packets are numbered from 1)
-	index int    // and its index there
+	index int32  // and its index there
+	got   bool
 }
 
 // advance moves the watermark to w and forgets what is below it: the packets
@@ -1058,8 +1065,12 @@ func (r *recvStore) advance(w uint64, spare *buffers) {
 func (r *recvStore) free(sl *recvSlot, spare *buffers) {
 	if sl.b != nil {
 		r.held -= len(sl.b)
-		spare.put(sl.b)
-		sl.b = nil
+		if sl.lent != nil {
+			sl.lent.back(spare)
+		} else {
+			spare.put(sl.b)
+		}
+		sl.b, sl.lent = nil, nil
 	}
 }
 
@@ -1081,13 +1092,30 @@ func (r *recvStore) put(pn uint64, b []byte, first uint64, index int) bool {
 		return false
 	}
 	for uint64(len(r.slots)) <= i {
+		if len(r.slots) == cap(r.slots) {
+			r.back()
+		}
 		r.slots = append(r.slots, recvSlot{})
 	}
 	if !r.slots[i].got {
-		r.slots[i] = recvSlot{true, b, first, index}
+		r.slots[i] = recvSlot{got: true, b: b, first: first, index: int32(index)}
 		r.held += len(b)
 	}
 	return true
+}
+
+// back moves the slots to the beginning of their room, or to one twice as large if they are
+// half of it.
+func (r *recvStore) back() {
+	n := len(r.slots)
+	if room := r.room; n <= len(room)/2 {
+		copy(room, r.slots)
+		clear(room[n:])
+	} else {
+		r.room = make([]recvSlot, 2*n+64)
+		copy(r.room, r.slots)
+	}
+	r.slots = r.room[:n]
 }
 
 // slot is what is known of packet pn, or nil: below the watermark, or not
@@ -1114,6 +1142,9 @@ type recvSet struct {
 	path        uint8 // which they came by
 	whole       bool  // every packet of it is here: arrived or rebuilt
 	repairs     []recvRepair
+
+	last, end uint64 // the highest of them, and the first of the next stripe on its path, once that has begun
+	bare      bool   // none was missing, and they are not kept any more
 }
 
 type recvRepair struct {
@@ -1161,6 +1192,36 @@ func (c *Conn) setsBelow(next uint64) {
 	}
 	clear(c.sets[:w])
 	c.sets = c.sets[w:]
+}
+
+// setBegun is told of a stripe's sop, at i of the sets: the one before it on its path has all its
+// numbers below.
+func (c *Conn) setBegun(i int) {
+	set := c.sets[i]
+	for i--; i >= 0; i-- {
+		if s := c.sets[i]; s.path == set.path && s.brief == set.brief && s.next > 0 {
+			s.end = set.first
+			c.setBare(s)
+			return
+		}
+	}
+}
+
+// setBare lets go of the packets that are kept of a stripe if none of it is missing, though
+// one before it may be, which setsBelow waits for: every place in it up to the last that is
+// taken is, and every number from there to the next stripe is here. (Behind one that was lost all
+// that came in a round trip was kept, and what a reader had not read yet was there twice.)
+func (c *Conn) setBare(set *recvSet) {
+	if set.end == 0 || set.bare || set.whole || set.got < set.next {
+		return
+	}
+	for pn := set.last + 1; pn < set.end; pn++ {
+		if !c.store.got(pn) {
+			return
+		}
+	}
+	set.bare = true
+	c.setFree(set, set.last)
 }
 
 // setFits says whether a packet of the stripe beginning at first, or a
@@ -1242,7 +1303,7 @@ func (c *Conn) gather(set *recvSet) (have [][]byte, missing int) {
 	have = make([][]byte, set.k)
 	missing = set.k
 	for pn := set.first; pn <= set.first+set.span; pn++ {
-		if sl := c.store.slot(pn); sl != nil && sl.got && sl.first == set.first && sl.index < set.k && have[sl.index] == nil {
+		if sl := c.store.slot(pn); sl != nil && sl.got && sl.first == set.first && int(sl.index) < set.k && have[sl.index] == nil {
 			if sl.b == nil {
 				return nil, -1 // here, and not kept: nothing can be rebuilt with it
 			}
@@ -1260,10 +1321,17 @@ func (c *Conn) gather(set *recvSet) (have [][]byte, missing int) {
 // repairs too few, and with no repair to come after them nothing tried the
 // set again (64 kB responses over four source ports of a real path: 600 ms
 // against 290 on one).
-func (c *Conn) setsOnData(first uint64, now time.Time) {
-	if i, ok := c.findSet(first); ok {
-		c.setTry(c.sets[i], now)
+func (c *Conn) setsOnData(first uint64, begun bool, now time.Time) {
+	i, ok := c.findSet(first)
+	if !ok {
+		return
 	}
+	set := c.sets[i]
+	if begun {
+		c.setBegun(i)
+	}
+	c.setBare(set)
+	c.setTry(set, now)
 }
 
 // setTry rebuilds a set's missing packets if its repairs suffice.
@@ -1275,10 +1343,14 @@ func (c *Conn) setTry(set *recvSet, now time.Time) {
 	if set.uncut {
 		cut = 1
 	}
-	if missing := set.k - set.got; missing > 0 && len(set.repairs) < cut*missing {
+	missing := set.k - set.got
+	if missing > 0 && len(set.repairs) < cut*missing {
 		return // wait for more
 	}
-	have, missing := c.gather(set)
+	var have [][]byte
+	if !set.bare {
+		have, missing = c.gather(set)
+	}
 	if missing < 0 {
 		return
 	}

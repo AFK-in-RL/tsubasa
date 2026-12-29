@@ -717,6 +717,7 @@ func (l *Link) pathHeard(path uint8) {
 	l.ps.mu.Unlock()
 	if l.responder {
 		l.greet.Or(1 << path)
+		l.begins(path)
 	}
 	if l.viaRoom > 0 {
 		l.ps.toTime.Or(1 << path)
@@ -1582,6 +1583,7 @@ func (l *Link) PathMoved(path uint8) {
 	l.ps.mu.Lock()
 	l.resetPathLocked(path)
 	l.ps.mu.Unlock()
+	l.begins(path)
 	l.By(time.Now())
 }
 
@@ -1596,6 +1598,7 @@ func (l *Link) PathAnew(path uint8) {
 	l.resetPathLocked(path)
 	s.mute = mute
 	l.ps.mu.Unlock()
+	l.begins(path)
 	l.By(time.Now())
 }
 
@@ -1648,7 +1651,10 @@ func (ps *pathSet) goingOn(paths []uint8) []uint8 {
 // PathBack says that a path goes on by another flow after a rest that ended the last (the
 // QUIC look). It goes the same way through the network for all anybody knows, as a flow that
 // has rested does: what was measured stands. The flow begins with a greeting.
-func (l *Link) PathBack(path uint8) { l.greet.Or(1 << path) }
+func (l *Link) PathBack(path uint8) {
+	l.greet.Or(1 << path)
+	l.begins(path)
+}
 
 // Leave says that another session has this one's place: what is on its way on this still comes, and
 // no flow is opened for it any more.

@@ -115,6 +115,7 @@ type frozenPacket struct {
 type frozenSet struct {
 	First, Span         uint64
 	Brief, Uncut, Whole bool
+	Bare                bool
 	K, E, Got, Next     int
 	Path                uint8
 	Seeds               []uint32
@@ -203,11 +204,11 @@ func (c *Conn) freeze() *Frozen {
 	}
 	for i, sl := range c.store.slots {
 		if sl.got {
-			f.Here = append(f.Here, frozenPacket{c.store.base + uint64(i), sl.first, sl.index, sl.b})
+			f.Here = append(f.Here, frozenPacket{c.store.base + uint64(i), sl.first, int(sl.index), sl.b})
 		}
 	}
 	for _, s := range c.sets {
-		z := frozenSet{First: s.first, Span: s.span, Brief: s.brief, Uncut: s.uncut, Whole: s.whole, K: s.k, E: s.e, Got: s.got, Next: s.next, Path: s.path}
+		z := frozenSet{First: s.first, Span: s.span, Brief: s.brief, Uncut: s.uncut, Whole: s.whole, K: s.k, E: s.e, Got: s.got, Next: s.next, Path: s.path, Bare: s.bare}
 		for _, r := range s.repairs {
 			z.Seeds, z.Coded = append(z.Seeds, r.seed), append(z.Coded, r.coded)
 		}
@@ -291,7 +292,7 @@ func Thaw(cfg Config, f *Frozen) (*Conn, []*Stream) {
 		c.store.put(p.PN, p.B, p.First, p.Index)
 	}
 	for _, z := range f.Sets {
-		s := &recvSet{first: z.First, span: z.Span, brief: z.Brief, uncut: z.Uncut, whole: z.Whole, k: z.K, e: z.E, got: z.Got, next: z.Next, path: z.Path}
+		s := &recvSet{first: z.First, span: z.Span, brief: z.Brief, uncut: z.Uncut, whole: z.Whole, k: z.K, e: z.E, got: z.Got, next: z.Next, path: z.Path, bare: z.Bare}
 		for i := range z.Seeds {
 			s.repairs = append(s.repairs, recvRepair{z.Seeds[i], z.Coded[i]})
 		}
@@ -327,7 +328,7 @@ func thawStream(c *Conn, f *frozenStream) *Stream {
 		s.dgHeld += len(p)
 	}
 	for _, g := range f.Ahead {
-		s.segs = append(s.segs, segment{g.Off, g.B})
+		s.segs = append(s.segs, segment{off: g.Off, b: g.B})
 	}
 	return s
 }

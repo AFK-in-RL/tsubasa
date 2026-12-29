@@ -85,8 +85,7 @@ that they matter.
   adapter's resolver when the tunnel's do not answer. A resolver the
   application picks itself (a LAN address, or one in the ranges
   `route.domestic` keeps outside the tunnel) is reached directly. `tsubasa-tun` configures no DNS.
-  The `smart` app bucket steers its apps' DNS to `apps.smart-dns` through the
-  tunnel. The proxy resolves domains through the tunnel too, with Go's own
+  The proxy resolves domains through the tunnel too, with Go's own
   resolver over a connection inside it (`apps.smart-dns`): the system's
   resolver is not asked, though its hosts file is read.
 - **IPv6 is refused unless it is asked for.** yamabiko routes the host's
@@ -161,7 +160,9 @@ that they matter.
   node knows of every other its name, its addresses inside and
   outside, and how far each is from each. A node that hands on the others'
   sessions (`relay`) cannot read them; it sees which two talk, when, and how
-  much. A node that is taken out is refused by each of the others once that one
+  much. A client may come to one server by another (`to` in `-peers`): that one sees where
+  it comes from, under which password, when, and how much; its own server sees what it does,
+  and not where from. A node that is taken out is refused by each of the others once that one
   has heard of it, and not before. One that may see to the others (`manage`, the same
   ones by default) changes their settings, reads their logs and sends their traffic out
   elsewhere; what it has them run is their own program, and a release that the author has
@@ -190,7 +191,8 @@ that they matter.
   has to be its alone. A Windows client sends it through
   WinDivert, a third-party kernel driver loaded as administrator. It is given
   only the inbound segments of the one flow, but a driver has the kernel's
-  privileges: take it from the official release and check its signature.
+  privileges: take it from the official release and check its signature. A Mac client
+  needs root and no driver: it reads by a capture (BPF), of the one flow alone.
 - Treat subscription URLs as trusted input (they carry per-node credentials).
 - Keep the PSK out of share-links you post publicly.
 

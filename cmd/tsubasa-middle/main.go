@@ -147,7 +147,7 @@ func main() {
 		PSK: crypto.DerivePSK(downPw),
 		Win: win, MaxWire: *mtu, Policy: pol,
 		Idle: *idle, FEC: fec, CC: *ccOn, Workers: *workers, Obfs: *obfsOn, ObfsPrefix: *obfsPrefix,
-		Look: *look, LookTarget: *lookSite,
+		LookTarget:  *lookSite, // and no Look: a client is answered in the one it has
 		Transport:   *transport,
 		Reorder:     *reorder,
 		ReorderHold: *reorderHold, ReorderDepth: *reorderDepth,
@@ -195,7 +195,9 @@ func main() {
 		m.SetKeepalive(*keepalive)
 		log.Printf("tsubasa-middle [%s]: %s <- downstream | upstream [%s] -> %v | window IPtot %s (wire [%d,%d]) | fec=%v | cc=%v | mtu %d",
 			*transport, conn.LocalAddr(), up, nexts, *window, win.Lo, win.Hi, *fecOn, *ccOn, *mtu)
-		relay.WarnPackets("tsubasa-middle", "for every client that has this relay for its server", "name the server behind the chain at the client (via= in the link of a yamabiko node), and -carry-listen at that server")
+		m.Plain = func() {
+			relay.WarnPackets("tsubasa-middle", "a client has this relay for its server", "name the server behind the chain at the client (via= in the link of a yamabiko node), and -carry-listen at that server")
+		}
 		return m.Run(ctx)
 	}
 	if err := serve(); err != nil && !errors.Is(err, context.Canceled) {

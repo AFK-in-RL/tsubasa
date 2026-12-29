@@ -4,7 +4,6 @@ package frame
 
 import (
 	"bytes"
-	"fmt"
 	"math/rand"
 	"testing"
 
@@ -157,7 +156,7 @@ func TestPipeline(t *testing.T) {
 	for _, n := range sizes {
 		app := make([]byte, n)
 		rng.Read(app)
-		chunks, err := p.Plan(n)
+		chunks, err := p.Plan(nil, n)
 		if err != nil {
 			t.Fatalf("Plan(%d): %v", n, err)
 		}
@@ -220,67 +219,4 @@ func BuildKeepalive(padTo int) []byte {
 	b := make([]byte, 1, padTo)
 	b[0] = byte(TypeKeepalive)
 	return zeroPad(b, padTo)
-}
-
-func TestPlanOneMatchesPlan(t *testing.T) {
-	configs := []sizing.Params{
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 312, Hi: 532}, Policy: sizing.Auto},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 312, Hi: 532}, Policy: sizing.PadUp},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 312, Hi: 532}, Policy: sizing.Split},
-		{Overhead: 24, DataHdr: 2, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 312, Hi: 532}, Policy: sizing.Auto},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 1200, Hi: 1452}, Policy: sizing.Auto},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 1200, Hi: 1452}, Policy: sizing.PadUp},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{}, Policy: sizing.Auto},
-		// Invalid budgets: split cannot find a legal chunk size.
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 30, Win: sizing.Window{}, Policy: sizing.Auto},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 30, Hi: 1452}, Policy: sizing.Auto},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 30, Hi: 1452}, Policy: sizing.PadUp},
-		{Overhead: 24, DataHdr: 7, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 30, Hi: 1452}, Policy: sizing.Split},
-	}
-	for _, p := range configs {
-		for app := -1; app <= 1600; app++ {
-			c, ok, err := p.PlanOne(app)
-			chunks, perr := p.Plan(app)
-			if (err != nil) != (perr != nil) {
-				t.Fatalf("p=%+v app=%d: PlanOne err=%v, Plan err=%v", p, app, err, perr)
-			}
-			if err != nil {
-				if err.Error() != perr.Error() || ok || c != (sizing.Chunk{}) {
-					t.Fatalf("p=%+v app=%d: PlanOne=(%+v, %v, %q), Plan err=%q", p, app, c, ok, err, perr)
-				}
-				continue
-			}
-			wantOK := len(chunks) == 1 && !chunks[0].Frag
-			if ok != wantOK {
-				t.Fatalf("p=%+v app=%d: PlanOne ok=%v, Plan=%+v", p, app, ok, chunks)
-			}
-			if ok && c != chunks[0] {
-				t.Fatalf("p=%+v app=%d: PlanOne=%+v, Plan=%+v", p, app, c, chunks[0])
-			}
-		}
-	}
-}
-
-func BenchmarkPlanAndPlanOne(b *testing.B) {
-	p := sizing.Params{Overhead: 24, DataHdr: 2, FragHdr: 13, MaxWire: 1452, Win: sizing.Window{Lo: 312, Hi: 532}, Policy: sizing.Auto}
-	for _, app := range []int{100, 400, 1400} {
-		b.Run(fmt.Sprintf("Plan/app=%d", app), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				chunks, err := p.Plan(app)
-				if err != nil || len(chunks) != 1 || chunks[0].PadTo == 0 {
-					b.Fatal("unexpected plan")
-				}
-			}
-		})
-		b.Run(fmt.Sprintf("PlanOne/app=%d", app), func(b *testing.B) {
-			b.ReportAllocs()
-			for b.Loop() {
-				c, ok, err := p.PlanOne(app)
-				if err != nil || !ok || c.PadTo == 0 {
-					b.Fatal("unexpected plan")
-				}
-			}
-		})
-	}
 }

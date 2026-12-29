@@ -99,10 +99,11 @@ func (p Params) Validate() error {
 	return nil
 }
 
-// Plan returns the datagrams needed to carry app bytes of application payload.
-// Every returned chunk is guaranteed to produce a wire length that is both
+// Plan returns the datagrams needed to carry app bytes of application payload, in into
+// if that has the room. Every one of them is guaranteed to produce a wire length that is both
 // <= MaxWire and outside the forbidden window (assuming Validate passes).
-func (p Params) Plan(app int) ([]Chunk, error) {
+func (p Params) Plan(into []Chunk, app int) ([]Chunk, error) {
+	into = into[:0]
 	if app < 0 {
 		return nil, fmt.Errorf("sizing: negative app length %d", app)
 	}
@@ -110,7 +111,7 @@ func (p Params) Plan(app int) ([]Chunk, error) {
 	plain := p.DataHdr + app
 	wire := p.Wire(plain)
 	if wire <= p.MaxWire && !p.inWin(wire) {
-		return []Chunk{{Off: 0, Len: app, Frag: false, PadTo: plain}}, nil
+		return append(into, Chunk{Off: 0, Len: app, Frag: false, PadTo: plain}), nil
 	}
 
 	padTargetWire := p.Win.Hi + 1
@@ -120,7 +121,7 @@ func (p Params) Plan(app int) ([]Chunk, error) {
 	if p.inWin(wire) && wire <= p.MaxWire {
 		switch {
 		case p.Policy == Split:
-			return p.split(app)
+			return p.split(into, app)
 		case p.Policy == PadUp && !canPadUp:
 			return nil, fmt.Errorf("sizing: pad-up impossible, window [%d,%d] reaches MaxWire %d",
 				p.Win.Lo, p.Win.Hi, p.MaxWire)
@@ -129,79 +130,21 @@ func (p Params) Plan(app int) ([]Chunk, error) {
 			if padPlain < plain {
 				padPlain = plain
 			}
-			return []Chunk{{Off: 0, Len: app, Frag: false, PadTo: padPlain}}, nil
+			return append(into, Chunk{Off: 0, Len: app, Frag: false, PadTo: padPlain}), nil
 		default: // Auto, window reaches MTU -> must split down
-			return p.split(app)
+			return p.split(into, app)
 		}
 	}
 
 	// Otherwise the single frame is simply too big for the MTU: split.
-	return p.split(app)
-}
-
-// PlanOne plans a single unfragmented DATA datagram for app bytes of
-// application payload without allocating a slice. It reports ok=false with a
-// nil error when the payload must be split into FRAG chunks (and splitting is
-// legal under p); otherwise it returns the same error Plan would.
-func (p Params) PlanOne(app int) (Chunk, bool, error) {
-	if app < 0 {
-		return Chunk{}, false, fmt.Errorf("sizing: negative app length %d", app)
-	}
-	// Candidate: a single DATA frame, no padding.
-	plain := p.DataHdr + app
-	wire := p.Wire(plain)
-	if wire <= p.MaxWire && !p.inWin(wire) {
-		return Chunk{Off: 0, Len: app, Frag: false, PadTo: plain}, true, nil
-	}
-
-	padTargetWire := p.Win.Hi + 1
-	canPadUp := p.Win.active() && padTargetWire <= p.MaxWire
-
-	// In-window but MTU-sized: prefer padding up out of the window.
-	if p.inWin(wire) && wire <= p.MaxWire {
-		switch {
-		case p.Policy == Split:
-			return Chunk{}, false, p.canSplit()
-		case p.Policy == PadUp && !canPadUp:
-			return Chunk{}, false, fmt.Errorf("sizing: pad-up impossible, window [%d,%d] reaches MaxWire %d",
-				p.Win.Lo, p.Win.Hi, p.MaxWire)
-		case canPadUp: // Auto or PadUp
-			padPlain := padTargetWire - p.Overhead
-			if padPlain < plain {
-				padPlain = plain
-			}
-			return Chunk{Off: 0, Len: app, Frag: false, PadTo: padPlain}, true, nil
-		default: // Auto, window reaches MTU -> must split down
-			return Chunk{}, false, p.canSplit()
-		}
-	}
-
-	// Otherwise the single frame is simply too big for the MTU: split.
-	return Chunk{}, false, p.canSplit()
-}
-
-func (p Params) canSplit() error {
-	var target int
-	switch {
-	case p.Win.active() && p.Win.Hi < p.MaxWire:
-		target = p.MaxWire
-	case p.Win.active():
-		target = p.Win.Lo - 1
-	default:
-		target = p.MaxWire
-	}
-	if target-p.Overhead-p.FragHdr <= 0 {
-		return fmt.Errorf("sizing: no legal chunk size (target=%d overhead=%d fraghdr=%d)",
-			target, p.Overhead, p.FragHdr)
-	}
-	return nil
+	return p.split(into, app)
 }
 
 // split chops the app payload into FRAG chunks, each landing at a legal wire
 // size. When the window sits below the MTU we pack chunks just under the MTU
 // (above the window, few packets); when the window reaches the MTU we keep
 // every chunk below the window instead.
-func (p Params) split(app int) ([]Chunk, error) {
+func (p Params) split(chunks []Chunk, app int) ([]Chunk, error) {
 	var target int
 	switch {
 	case p.Win.active() && p.Win.Hi < p.MaxWire:
@@ -217,7 +160,6 @@ func (p Params) split(app int) ([]Chunk, error) {
 			target, p.Overhead, p.FragHdr)
 	}
 
-	var chunks []Chunk
 	for off := 0; off < app; off += perChunk {
 		n := perChunk
 		if off+n > app {

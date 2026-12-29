@@ -41,6 +41,7 @@ type Stream struct {
 	finSent     bool
 	finAcked    bool
 	fed         bool // the turn under way took bytes from it (Conn.fed)
+	waits       bool // its writer waits for room
 	peerMax     uint64
 	peerTold    bool   // the peer has said how far this stream may go (fMaxData), not only where streams begin
 	heardAt     uint64 // sendNext when the peer last said it (sendLimit)
@@ -123,10 +124,11 @@ func (s *Stream) Write(p []byte) (int, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for len(p) > 0 {
-		halted := s.c.halted.Load()
-		for s.err == nil && !s.writeClosed && s.sendQ.len() >= s.c.cfg.SendBuffer && !halted {
+		halted, room := s.c.halted.Load(), s.room()
+		for s.err == nil && !s.writeClosed && room <= 0 && !halted {
+			s.waits = true
 			s.cond.Wait()
-			halted = s.c.halted.Load()
+			halted, room = s.c.halted.Load(), s.room()
 		}
 		if s.err != nil {
 			return n, s.err
@@ -134,7 +136,7 @@ func (s *Stream) Write(p []byte) (int, error) {
 		if s.writeClosed {
 			return n, net.ErrClosed
 		}
-		take := s.c.cfg.SendBuffer - s.sendQ.len()
+		take := room
 		if take > len(p) || halted { // all of it: whoever writes is to stop
 			take = len(p)
 		}
@@ -151,6 +153,15 @@ func (s *Stream) Write(p []byte) (int, error) {
 		}
 	}
 	return n, nil
+}
+
+// room is how much more the stream may take now of its writer, who has backpressure from it:
+// while there is no memory nothing, until the far end has what was sent.
+func (s *Stream) room() int {
+	if s.c.noRoom.Load() && s.unacked > 0 {
+		return 0
+	}
+	return int(s.c.share.Load()) - s.sendQ.len()
 }
 
 // Read reads what has arrived in order; io.EOF once the peer's FIN is reached.
@@ -432,28 +443,60 @@ func (s *Stream) readerPace(now time.Time, rtt time.Duration) {
 	s.took, s.tookAt = took, now
 }
 
-// segment is bytes that arrived ahead of a gap, kept until the gap fills.
+// segment is bytes that arrived ahead of a gap, kept until the gap fills: in a
+// buffer of their own, or in that of the packet that brought them.
 type segment struct {
 	off uint64
 	b   []byte
+	of  *lent
 }
 
-// keepSegment keeps a copy of data at off, in order of offset: the longest
-// copy of what starts at an offset.
-func (s *Stream) keepSegment(off uint64, data []byte, spare *buffers) {
+// lent is the buffer of a packet that is kept twice over: for its stripe, to
+// rebuild others with, and for a stream, whose bytes it brought ahead of a gap. It
+// goes to spare when nobody wants it any more. (The stream had a copy, and behind
+// a packet lost on a line of 600 Mbit/s there were 8 MB each way.)
+type lent struct {
+	b  []byte
+	by int // who want it
+}
+
+func (l *lent) back(spare *buffers) {
+	if l.by--; l.by == 0 {
+		spare.put(l.b)
+	}
+}
+
+// keepSegment keeps data at off, in order of offset: the longest of what starts at
+// an offset. It is in of, if that is not nil, and else it is copied.
+func (s *Stream) keepSegment(off uint64, data []byte, of *lent, spare *buffers) {
 	i := sort.Search(len(s.segs), func(i int) bool { return s.segs[i].off >= off })
 	if i < len(s.segs) && s.segs[i].off == off {
-		if len(s.segs[i].b) < len(data) {
-			s.segs[i].b = append(segmentRoom(len(data), spare), data...)
+		if len(s.segs[i].b) >= len(data) {
+			return
 		}
-		return
+		s.segs[i].release(spare)
+	} else {
+		s.segs = append(s.segs, segment{})
+		copy(s.segs[i+1:], s.segs[i:])
 	}
-	s.segs = append(s.segs, segment{})
-	copy(s.segs[i+1:], s.segs[i:])
-	s.segs[i] = segment{off, append(segmentRoom(len(data), spare), data...)}
+	if of == nil {
+		data = append(segmentRoom(len(data), spare), data...)
+	} else {
+		of.by++
+	}
+	s.segs[i] = segment{off, data, of}
 }
 
-// wholeBuffer is how long a segment is to be given a packet's buffer: many
+// release lets go of a segment's bytes.
+func (g segment) release(spare *buffers) {
+	if g.of != nil {
+		g.of.back(spare)
+	} else if len(g.b) >= wholeBuffer {
+		spare.put(g.b)
+	}
+}
+
+// wholeBuffer is how long a segment is to have a packet's buffer: many
 // shorter ones would hold many times their length.
 const wholeBuffer = 1024
 
