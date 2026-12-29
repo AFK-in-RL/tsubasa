@@ -798,8 +798,8 @@ func (l *Link) Whole(n int) bool {
 	l.pmu.RLock()
 	p := l.p
 	l.pmu.RUnlock()
-	chunks, _, err := planned(p, l.heads().data, n)
-	return err == nil && len(chunks) == 1 && !chunks[0].Frag
+	_, _, ok, err := plannedOne(p, l.heads().data, n)
+	return err == nil && ok
 }
 
 // aloneRate is how many bytes a second go with repairs of their own, sent with them, and
@@ -1052,20 +1052,20 @@ func (l *Link) AppendStream(dst []byte, path uint8, token uint32, pkt []byte, fi
 	if l.PQPending() {
 		return nil, ErrNotReady
 	}
-	chunks, short, err := planned(l.wholeParams(frame.StreamHdr), l.streamHdr(token), len(pkt))
+	chunk, short, ok, err := plannedOne(l.wholeParams(frame.StreamHdr), l.streamHdr(token), len(pkt))
 	if err != nil {
 		return nil, err
 	}
-	if len(chunks) != 1 || chunks[0].Frag {
+	if !ok {
 		return nil, fmt.Errorf("link: stream packet of %d B does not fit one datagram", len(pkt))
 	}
 	l.said.add(token)
 	at := len(dst) + l.sess.HeaderSize()
-	dst = slices.Grow(dst, l.sess.Overhead()+max(chunks[0].PadTo, frame.StreamHdr+len(pkt)))
+	dst = slices.Grow(dst, l.sess.Overhead()+max(chunk.PadTo, frame.StreamHdr+len(pkt)))
 	var f []byte
 	if short {
 		f = frame.AppendStreamShort(dst[:at], token, pkt)
-	} else if f, err = frame.AppendStream(dst[:at], token, pkt, chunks[0].PadTo); err != nil {
+	} else if f, err = frame.AppendStream(dst[:at], token, pkt, chunk.PadTo); err != nil {
 		return nil, err
 	}
 	if !filler && l.ps.watched() {
@@ -1084,14 +1084,14 @@ func (l *Link) EncodeMap(msgs []byte) ([]byte, error) {
 	if l.PQPending() {
 		return nil, ErrNotReady
 	}
-	chunks, err := l.wholeParams(frame.MapHdr).Plan(len(msgs))
+	chunk, ok, err := l.wholeParams(frame.MapHdr).PlanOne(len(msgs))
 	if err != nil {
 		return nil, err
 	}
-	if len(chunks) != 1 || chunks[0].Frag {
+	if !ok {
 		return nil, fmt.Errorf("link: %d B for the map do not fit one datagram", len(msgs))
 	}
-	return l.seal(frame.BuildMap(msgs, chunks[0].PadTo)), nil
+	return l.seal(frame.BuildMap(msgs, chunk.PadTo)), nil
 }
 
 // MaxVia is the longest datagram EncodeVia takes, which seals one that goes on by
@@ -1119,16 +1119,16 @@ func (l *Link) EncodeVia(node [8]byte, how uint8, datagram []byte) ([]byte, erro
 	}
 	p := l.wholeParams(frame.ViaHdr)
 	p.MaxWire += l.viaRoom
-	chunks, err := p.Plan(len(datagram))
+	chunk, ok, err := p.PlanOne(len(datagram))
 	if err != nil {
 		return nil, err
 	}
-	if len(chunks) != 1 || chunks[0].Frag {
+	if !ok {
 		return nil, fmt.Errorf("link: a datagram of %d B to go on does not fit one", len(datagram))
 	}
 	head := l.sess.HeaderSize()
-	b := make([]byte, head, l.sess.Overhead()+max(chunks[0].PadTo, frame.ViaHdr+len(datagram)))
-	f, err := frame.AppendVia(b, node, how, datagram, chunks[0].PadTo)
+	b := make([]byte, head, l.sess.Overhead()+max(chunk.PadTo, frame.ViaHdr+len(datagram)))
+	f, err := frame.AppendVia(b, node, how, datagram, chunk.PadTo)
 	if err != nil {
 		return nil, err
 	}
@@ -1141,6 +1141,19 @@ func (l *Link) EncodeVia(node [8]byte, how uint8, datagram []byte) ([]byte, erro
 
 // ErrNoWay is of a datagram to go by a path that ends at the peer, when none does.
 var ErrNoWay = errors.New("link: no path to the peer but by way of another node")
+
+// plannedOne is planned when only a single unfragmented datagram is accepted.
+func plannedOne(p sizing.Params, hdr, n int) (chunk sizing.Chunk, short, ok bool, err error) {
+	long := p.DataHdr
+	if p.DataHdr = hdr; hdr < long {
+		if chunk, ok, err = p.PlanOne(n); err != nil || !ok || chunk.PadTo == hdr+n {
+			return chunk, true, ok, err
+		}
+		p.DataHdr = long
+	}
+	chunk, ok, err = p.PlanOne(n)
+	return chunk, false, ok, err
+}
 
 // planned is p.Plan of n bytes for a frame whose header is p's or, in its short form, hdr
 // long: in that one, unless it is to be padded, which only the other tells from data.
@@ -1320,13 +1333,13 @@ func (l *Link) sealRepairLocked(it repairItem, win sizing.Window) []byte {
 	if it.R > math.MaxUint8 {
 		hdr = frame.FecRepairHdr
 	}
-	plan, short, err := planned(rp, hdr, int(it.E))
+	chunk, short, ok, err := plannedOne(rp, hdr, int(it.E))
 	if short {
 		return l.seal(frame.BuildFecRepairShort(it.Gen, it.K, uint8(it.R), it.coded))
 	}
 	padTo := 0
-	if err == nil && len(plan) == 1 {
-		padTo = plan[0].PadTo
+	if err == nil && ok {
+		padTo = chunk.PadTo
 	}
 	return l.seal(frame.BuildFecRepair(it.Gen, it.K, it.E, it.Seed, it.coded, padTo))
 }
@@ -1671,8 +1684,8 @@ func (l *Link) sealNack(entries []frame.NackEntry) []byte {
 		Policy:   sizing.PadUp,
 	}
 	padTo := frame.NackHdr + payload
-	if plan, err := rp.Plan(payload); err == nil && len(plan) == 1 {
-		padTo = plan[0].PadTo
+	if chunk, ok, err := rp.PlanOne(payload); err == nil && ok {
+		padTo = chunk.PadTo
 	}
 	pl, err := frame.BuildNack(entries, padTo)
 	if err != nil {

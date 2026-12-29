@@ -162,8 +162,8 @@ func (l *Link) repairAlong(last uint64, k int, share, reads float64, now time.Ti
 	p := sizing.Params{Overhead: l.around(), DataHdr: frame.RepairHdr, FragHdr: frame.RepairHdr, MaxWire: l.baseMaxWire, Win: l.p.Win, Policy: sizing.PadUp}
 	l.pmu.RUnlock()
 	padTo := 0
-	if plan, err := p.Plan(len(coded)); err == nil && len(plan) == 1 {
-		padTo = plan[0].PadTo // clear of the lengths that the path loses
+	if chunk, ok, err := p.PlanOne(len(coded)); err == nil && ok {
+		padTo = chunk.PadTo // clear of the lengths that the path loses
 	}
 	return [][]byte{l.seal(frame.BuildRepair(uint16(last), how, coded, padTo))}
 }
