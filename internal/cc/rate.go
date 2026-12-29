@@ -259,7 +259,7 @@ func (b *Rate) onAck(now time.Time, delivered uint64, rs rateSample, inflight in
 		b.round++
 		b.nextRoundAt = delivered
 		if b.fed {
-			b.bwRound, b.fed = b.bwRound+1, false
+			b.bwRound++
 			if b.qSeen && b.qRound > b.keep() {
 				// Behind a queue that stood all through it, what arrived is
 				// all the path gives: the round counts for three.
@@ -294,6 +294,7 @@ func (b *Rate) onAck(now time.Time, delivered uint64, rs rateSample, inflight in
 		}
 		b.mood.round(float64(b.mss))
 		b.weighLoss()
+		b.fed = false
 		if !b.roundAt.IsZero() {
 			b.sentFrom, b.sentFor = b.roundAt, now.Sub(b.roundAt)
 		}
@@ -603,9 +604,23 @@ func (b *Rate) weighLoss() {
 	if b.fateRuns == 0 && nd < some {
 		return
 	}
+	prev, was := b.lossDown, b.lossFactor()
 	b.fateRuns++
 	b.lossDown, b.lossUp = d.lost/max(nd, 1), u.lost/max(nu, 1)
-	b.congested = nu > 0 && b.lossUp > b.lossDown+max(0.02, b.lossDown/2)
+	// Above half lost below the rate, cap the margin at half of what still
+	// arrives: past two thirds lost, lossDown/2 alone pushes the threshold
+	// past 1, locking congested false while lossFactor climbs.
+	b.congested = nu > 0 && b.lossUp > b.lossDown+min(max(0.02, b.lossDown/2), (1-b.lossDown)/2)
+	if b.fed && b.fateRuns > 1 && b.lossDown > prev {
+		// When a fed round sees below-rate loss climb after two rounds that each
+		// delivered less than half the peak rate, scale stale bandwidth peaks
+		// down (never below recent delivery) to damp pacing amplification.
+		if now, bw, recent := b.lossFactor(), b.bw.get(), max(b.lastRound, b.prevRound); now > was && b.prevRound > 0 && recent < bw/2 {
+			if s := max(was/now, recent/max(bw, 1)); s < 1 {
+				b.bw.scale(s)
+			}
+		}
+	}
 	if nd*keep >= 2*some {
 		for k := range b.fate {
 			b.fate[k].delivered *= keep
