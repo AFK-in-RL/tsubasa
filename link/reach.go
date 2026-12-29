@@ -30,6 +30,8 @@ type reach struct {
 	tried       []tried       // the last that went,
 	asked       uint64        // the number of the last of them,
 	waits       bool          // and what came of them is yet to be told
+	blind       int           // consecutive bursts without full evidence or a higher lower bound
+	empties     bool          // previous burst got an in-window report with no bitmap (n > asked)
 	answered    time.Time     // when it was last known how long one may be,
 	rest        time.Duration // and how long that is taken for granted
 }
@@ -38,6 +40,7 @@ type tried struct {
 	n    uint64 // its number
 	long int    // on the wire
 	came bool
+	seen bool // a report with a bitmap covered this probe
 }
 
 const (
@@ -161,47 +164,83 @@ func (l *Link) reached(path uint8, n uint64, came [2]uint64, s cc.Sample, now ti
 		l.By(now)
 	case !asks:
 	case r.take(n, came) && !r.waits, r.waits && n >= r.asked:
-		l.answerLocked(p, now)
+		l.answerLocked(p, n, came == [2]uint64{}, gone, now)
 	case r.waits:
-	case (gone || s.Suspect > 0 && s.Suspect <= sent && now.Sub(r.answered) >= r.rest) && (r.next.IsZero() || r.next.After(now)):
-		r.under, r.over, r.whole = l.baseMaxWire/2+reachRoom, l.baseMaxWire, false
-		r.most, r.came, r.next = r.under, 0, now
-		l.asking.Store(true)
-		l.sizeLocked()
-		l.By(now)
+	case (gone && (r.blind == 0 || l.baseMaxWire > reachLeast) || r.blind == 0 && s.Suspect > 0 && s.Suspect <= sent && now.Sub(r.answered) >= r.rest) && (r.next.IsZero() || r.next.After(now)):
+		l.restartReachLocked(r, now)
 	case !r.next.IsZero() && !now.Before(r.next) && n > r.asked+127:
 		l.By(now)
 	}
 }
 
+func (l *Link) restartReachLocked(r *reach, now time.Time) {
+	r.under, r.over, r.whole = min(max(l.baseMaxWire/2+reachRoom, reachLeast), l.baseMaxWire), l.baseMaxWire, false
+	r.most, r.came, r.blind, r.empties, r.next = r.under, 0, 0, false, now
+	l.asking.Store(true)
+	l.sizeLocked()
+	l.By(now)
+}
+
 // take notes which of the PROBEs came, and says whether one did that is longer than what goes: it was overtaken by a report.
 func (r *reach) take(n uint64, came [2]uint64) (longer bool) {
+	if came == [2]uint64{} {
+		return false
+	}
 	for i := range r.tried {
-		if t := &r.tried[i]; !t.came && t.n <= n && n-t.n < 128 && came[(n-t.n)/64]>>((n-t.n)%64)&1 != 0 {
-			t.came = true
-			longer = longer || r.most > 0 && t.long > r.most
+		if t := &r.tried[i]; t.n <= n && n-t.n < 128 {
+			t.seen = true
+			if !t.came && came[(n-t.n)/64]>>((n-t.n)%64)&1 != 0 {
+				t.came = true
+				longer = longer || r.most > 0 && t.long > r.most
+			}
 		}
 	}
 	return longer
 }
 
 // answerLocked goes by which of the PROBEs came.
-func (l *Link) answerLocked(p *pathState, now time.Time) {
+func (l *Link) answerLocked(p *pathState, n uint64, empty, gone bool, now time.Time) {
 	r, longest := &p.reach, l.longestLocked()
-	most, over := 0, 0 // the longest that came, and the shortest of the longer ones, which did not
+	most, over, unseen := 0, 0, false // the longest that came, and the shortest seen longer one that did not
 	for _, t := range r.tried {
 		if t.came {
 			most = max(most, t.long)
 		}
 	}
 	for _, t := range r.tried {
-		if t.long > most && (over == 0 || t.long < over) {
-			over = t.long
+		if t.long > most {
+			if !t.seen {
+				unseen = true
+			} else if over == 0 || t.long < over {
+				over = t.long
+			}
 		}
 	}
 	p.est.Passed(most - l.obfsOverhead)
 	r.waits, r.next = false, now
+
+	// Heuristic for a peer that only sends Came after seeing a PROBE: two consecutive
+	// in-window empty-bitmap reports past the last probe count as all probes dropped.
+	emptyMiss := empty && most == 0 && over == 0 && len(r.tried) > 0 && n > r.asked && n-r.tried[0].n < 128
+	if emptyMiss && r.empties && (r.came > 0 || r.under > reachLeast) {
+		over, r.empties = r.under, false
+	} else {
+		r.empties = emptyMiss
+	}
+
+	observedMiss := most == 0 && over == r.under
+	if most == 0 && !observedMiss && gone && l.baseMaxWire > reachLeast {
+		l.restartReachLocked(r, now)
+		return
+	}
+	if !unseen || most > r.under || observedMiss && r.under > reachLeast {
+		r.blind = 0
+	} else if r.blind++; r.blind > 1 {
+		r.next = now.Add(min(reachRest<<min(r.blind-2, 10), reachMost))
+	}
+
 	switch {
+	case most == 0 && !observedMiss:
 	case most >= longest:
 		*r = reach{asked: r.asked, answered: now, rest: min(max(2*r.rest, reachRest), reachMost)}
 	case most == 0 && r.came > 0: // an outage took them
@@ -209,7 +248,7 @@ func (l *Link) answerLocked(p *pathState, now time.Time) {
 	case most == 0 && r.under > reachLeast: // or all are too long
 		r.under, r.over, r.whole = max(r.under/2, reachLeast), over, false
 		r.most = r.under
-	case most <= r.under && r.whole: // that is it
+	case most <= r.under && r.whole && !unseen: // that is it
 		if r.rest < reachAgain {
 			l.reachNews.Store(int32(r.most)) // and not each time that it still is
 			l.By(now)
@@ -218,8 +257,13 @@ func (l *Link) answerLocked(p *pathState, now time.Time) {
 		r.answered, r.next = now, now.Add(r.rest)
 	default:
 		r.came = max(most, reachLeast)
-		r.most, r.under, r.over, r.whole = r.came, r.came, over, false
-		if over == 0 || over-r.came <= reachNear {
+		r.most, r.under = r.came, r.came
+		if over > 0 {
+			r.over, r.whole = over, false
+			if over-r.came <= reachNear {
+				r.over, r.whole = longest, true
+			}
+		} else if !unseen {
 			r.over, r.whole = longest, true
 		}
 	}

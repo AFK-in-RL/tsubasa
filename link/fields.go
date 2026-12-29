@@ -164,8 +164,9 @@ func (l *Link) gather(path uint8, now time.Time, room int, alone bool) []byte {
 		c.due.And(^dueHops)
 	}
 	c.mu.Unlock()
+	var skip uint32
 	for len(out)+2+frame.AckLen <= room {
-		owed, of := c.owed.Load(), path
+		owed, of := c.owed.Load()&^skip, path
 		if owed == 0 {
 			break
 		}
@@ -174,7 +175,10 @@ func (l *Link) gather(path uint8, now time.Time, room int, alone bool) []byte {
 		}
 		bit := uint32(1) << of // W1C: this one is cleared, and what was set meanwhile stays
 		l.rmu.Lock()
-		if p := l.paths[of]; c.owed.And(^bit)&bit != 0 && p.pkts > 0 {
+		p := l.paths[of]
+		if p.coded && len(out)+2+frame.AckLen+frame.CameLen > room && (!alone || len(out) > 0) {
+			skip |= bit
+		} else if c.owed.And(^bit)&bit != 0 && p.pkts > 0 {
 			// The clock is read with the lock held: no arrival written
 			// down under it is later, and the hold is not before zero.
 			p.toldAt, p.toldPkts, p.toldB = time.Now(), p.pkts, p.bytes
