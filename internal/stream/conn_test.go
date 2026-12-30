@@ -608,3 +608,33 @@ func TestAStreamInTheRowOfOneThatIsOver(t *testing.T) {
 		t.Fatalf("%d streams in the row and %d in the map, want the two that are open", len(c.all), len(c.streams))
 	}
 }
+
+func TestReadyReleasesStreams(t *testing.T) {
+	for _, how := range []string{"reset", "sent", "behind"} {
+		t.Run(how, func(t *testing.T) {
+			c := newConn(Config{})
+			s := c.peerStream(1)
+			if _, err := s.Write([]byte{1}); err != nil {
+				t.Fatal(err)
+			}
+			now := time.Now()
+			c.queueWindowUpdates(now)
+			row := c.ready
+			if len(row) != 1 || row[0] != s {
+				t.Fatal("stream not ready")
+			}
+			switch how {
+			case "reset":
+				c.onFrames([]frame{{typ: fReset, id: s.id}}, now)
+				c.queueWindowUpdates(now)
+			case "sent":
+				c.fill(nil, 1200, nil)
+			case "behind":
+				c.fillBehind(nil, 1200, nil)
+			}
+			if len(c.ready) != 0 || row[0] != nil {
+				t.Fatal("ready retained the stream")
+			}
+		})
+	}
+}
