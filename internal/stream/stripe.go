@@ -1282,7 +1282,7 @@ func (c *Conn) setBare(set *recvSet) {
 		return
 	}
 	for pn := set.last + 1; pn < set.end; pn++ {
-		if !c.store.got(pn) {
+		if sl := c.store.slot(pn); sl == nil || !sl.got || sl.first == set.first {
 			return
 		}
 	}
