@@ -608,3 +608,48 @@ func TestAStreamInTheRowOfOneThatIsOver(t *testing.T) {
 		t.Fatalf("%d streams in the row and %d in the map, want the two that are open", len(c.all), len(c.streams))
 	}
 }
+
+func TestTellDue(t *testing.T) {
+	calls, second := 0, 0
+	c := newConn(Config{MaxPacket: func() int {
+		calls++
+		if calls == 1 {
+			return 1200
+		}
+		return second
+	}})
+	s := newStream(c, 1, "", false)
+	s.tookAt = time.Now()
+	if s.tellDue() || calls != 1 {
+		t.Fatal("idle stream: expected one sample")
+	}
+	s.consumed, s.recvNext, s.recvHigh = s.step, s.step, s.step
+	if !s.tellDue() || calls != 1 {
+		t.Fatal("credit step should need no sample")
+	}
+	s.said = s.consumed
+	s.recvMax = s.consumed + cc.FirstWindow*1200
+	calls = 0
+	if !s.tellDue() || calls != 2 {
+		t.Fatal("at equality the second sample matters")
+	}
+	s.recvMax = ^uint64(0) - 1
+	calls, second = 0, 1200
+	if !s.tellDue() {
+		t.Fatal("wrapped threshold was skipped")
+	}
+}
+
+func BenchmarkIdleWindowPass(b *testing.B) {
+	c := newConn(Config{})
+	for id := uint64(1); id < 256; id += 2 {
+		c.peerStream(id)
+	}
+	now := time.Now()
+	c.queueWindowUpdates(now)
+	now = now.Add(c.rtt()) // let the initial reader pace decay
+	c.queueWindowUpdates(now)
+	for b.Loop() {
+		c.queueWindowUpdates(now)
+	}
+}
