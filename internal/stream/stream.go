@@ -38,12 +38,12 @@ type Stream struct {
 	lately      uint64 // bytes sent, halved for each round trip since: the sending loop's own (Conn.ready)
 	answer      uint64 // bytes sent since the far end last said something on it, less what a sixteenth of the path takes meanwhile (Conn.waited)
 	unacked     uint64
-	pending     bool // counted in c.streamWork; protected by mu
 	writeClosed bool
 	finSent     bool
 	finAcked    bool
 	fed         bool // the turn under way took bytes from it (Conn.fed)
 	waits       bool // its writer waits for room
+	asked       bool // something was said on it since the far end last did (Conn.asks)
 	peerMax     uint64
 	peerTold    bool   // the peer has said how far this stream may go (fMaxData), not only where streams begin
 	heardAt     uint64 // sendNext when the peer last said it (sendLimit)
@@ -148,7 +148,6 @@ func (s *Stream) Write(p []byte) (int, error) {
 		p = p[take:]
 		n += take
 		if had == 0 {
-			s.updatePending()
 			// The loop may be asleep for want of anything to send. With bytes
 			// waiting already it knows it has them, and its timer or what
 			// arrives brings it back.
@@ -220,7 +219,6 @@ func (s *Stream) waitRead() error {
 func (s *Stream) CloseWrite() error {
 	s.mu.Lock()
 	s.writeClosed = true
-	s.updatePending()
 	s.cond.Broadcast()
 	s.mu.Unlock()
 	s.c.signal()
@@ -232,7 +230,6 @@ func (s *Stream) CloseWrite() error {
 func (s *Stream) Close() error {
 	s.mu.Lock()
 	s.writeClosed = true
-	s.updatePending()
 	s.readClosed = true
 	if !s.resetRecv && !s.resetSent {
 		s.consumed += uint64(s.readQ.len())
@@ -265,7 +262,6 @@ func (s *Stream) Cut() {
 	s.mu.Lock()
 	if !s.resetSent && !s.resetRecv && !s.wantReset {
 		s.cut, s.resetCode = true, resetEnded
-		s.updatePending()
 	}
 	if s.err == nil {
 		s.err = ErrReset
@@ -324,24 +320,14 @@ func (s *Stream) RemoteAddr() net.Addr { return streamAddr(s.Addr()) }
 
 // The helpers below are for the connection's goroutine; the caller holds s.mu.
 
-// updatePending counts work even without credit. A window change cannot
-// create work on an empty stream. Keep data during wantReset: hasUnsent
-// still counts it until the reset goes out. Hold mu or call before publication.
-func (s *Stream) updatePending() {
-	pending := !s.resetSent && !s.resetRecv && (s.sendQ.len() != 0 || s.local && !s.openSent || s.finQueued() && !s.finSent)
-	if pending != s.pending {
-		s.pending = pending
-		if pending {
-			s.c.streamWork.Add(1)
-		} else {
-			s.c.streamWork.Add(-1)
-		}
-	}
-}
-
 func (s *Stream) finQueued() bool { return s.writeClosed && !s.cut }
 
 func (s *Stream) finOff() uint64 { return s.sendNext + uint64(s.sendQ.len()) }
+
+// owes says whether it has bytes, its opening or its end to send, whether or not they may go now.
+func (s *Stream) owes() bool {
+	return !s.resetSent && !s.resetRecv && (s.sendQ.len() > 0 || s.local && !s.openSent || s.finQueued() && !s.finSent)
+}
 
 // hasSendable: left is what the connection's credit has unspent.
 func (s *Stream) hasSendable(left uint64) bool {

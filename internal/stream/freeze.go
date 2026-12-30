@@ -259,7 +259,7 @@ func Thaw(cfg Config, f *Frozen) (*Conn, []*Stream) {
 	var open []*Stream
 	for i := range f.Streams {
 		s := thawStream(c, &f.Streams[i])
-		if c.streams[s.id] = s; !s.local {
+		if c.add(s); !s.local {
 			c.theirs++
 		}
 		if f.Streams[i].Waiting {
@@ -328,6 +328,5 @@ func thawStream(c *Conn, f *frozenStream) *Stream {
 	for _, g := range f.Ahead {
 		s.segs = append(s.segs, segment{off: g.Off, b: g.B})
 	}
-	s.updatePending()
 	return s
 }

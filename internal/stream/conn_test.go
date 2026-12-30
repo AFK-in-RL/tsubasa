@@ -9,6 +9,7 @@ import (
 	"errors"
 	"io"
 	mrand "math/rand"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -547,75 +548,63 @@ func dump(t *testing.T, name string, c *Conn) {
 	}
 }
 
-func TestStreamWork(t *testing.T) {
-	c := newConn(Config{Client: true})
-	s, err := c.Open("test:80")
+// What the streams have to send is seen whenever it is asked for: also once they were all gone
+// over in vain, before the loop has heard of what is new and after, and where credit has run out.
+func TestWhatAStreamOwesIsSeen(t *testing.T) {
+	c := newConn(Config{Client: true, Send: func(uint8, []byte, bool) error { return nil }})
+	s, err := c.Open("x:1")
 	if err != nil {
 		t.Fatal(err)
 	}
-	check := func(unsent, sendable bool) {
-		t.Helper()
-		if u, w := c.hasUnsent(), c.wantSend(); u != unsent || w != sendable {
-			t.Fatalf("hasUnsent, wantSend = %t, %t; want %t, %t", u, w, unsent, sendable)
+	for _, step := range []struct {
+		what             string
+		do               func()
+		unsent, sendable bool
+	}{
+		{"its opening", func() {}, false, true},
+		{"nothing", func() { c.fillStream(s, nil, 1200, nil) }, false, false},
+		{"bytes beyond the credit", func() { c.connPeerMax = 0; _, _ = s.Write([]byte("a")) }, true, false},
+		{"bytes, and credit", func() { c.onFrames([]frame{{typ: fMaxData, max: 1024}}, time.Now()) }, true, true},
+		{"nothing again", func() { c.fillStream(s, nil, 1200, nil) }, false, false},
+		{"its end", func() { _ = s.CloseWrite() }, false, true},
+		{"nothing at last", func() { c.fillStream(s, nil, 1200, nil) }, false, false},
+	} {
+		step.do()
+		for _, heard := range []bool{false, true} { // whether the loop has
+			for range 2 {
+				if u, w := c.hasUnsent(), c.wantSend(); u != step.unsent || w != step.sendable {
+					t.Fatalf("it owes %s, and unsent is %v and sendable %v (the loop has heard: %v)", step.what, u, w, heard)
+				}
+			}
+			select {
+			case <-c.wake:
+				c.still = false // as the loop has it
+			default:
+			}
 		}
-	}
-	check(false, true) // OPEN
-	c.fillStream(s, nil, 1200, nil)
-	check(false, false)
-	c.connPeerMax = 0
-	if _, err := s.Write([]byte("a")); err != nil {
-		t.Fatal(err)
-	}
-	check(true, false) // queued but out of credit
-	c.onFrames([]frame{{typ: fMaxData, max: 1024}}, time.Now())
-	check(true, true)
-	c.fillStream(s, nil, 1200, nil)
-	check(false, false)
-	s.CloseWrite()
-	check(false, true) // FIN alone
-	c.fillStream(s, nil, 1200, nil)
-	if c.streamWork.Load() != 0 {
-		t.Fatal("drained stream still counted")
-	}
-}
-
-func BenchmarkIdleStreams(b *testing.B) {
-	c := newConn(Config{})
-	for id := uint64(1); id <= 255; id += 2 {
-		c.streams[id] = newStream(c, id, "", false)
-	}
-	for b.Loop() {
-		if c.hasUnsent() || c.wantSend() {
-			b.Fatal("idle streams have work")
+		if c.hasUnsent(); c.still == (step.unsent || step.sendable) {
+			t.Fatalf("it owes %s, and that nobody owes anything is taken for %v", step.what, c.still)
 		}
 	}
 }
 
-func TestStreamSnapshotReplacement(t *testing.T) {
-	c := newConn(Config{})
+// A stream that comes when another is over is seen at the next turn, and the other no more.
+func TestAStreamInTheRowOfOneThatIsOver(t *testing.T) {
+	c := newConn(Config{Send: func(uint8, []byte, bool) error { return nil }})
 	now := time.Now()
-	old := c.peerStream(1)
+	stays, goes := c.peerStream(1), c.peerStream(3)
 	c.queueWindowUpdates(now)
-	c.onFrames([]frame{{typ: fReset, id: old.id}}, now)
-	c.queueWindowUpdates(now) // reap old
-	next := c.peerStream(3)
-	if _, err := next.Write([]byte{1}); err != nil {
+	c.onFrames([]frame{{typ: fReset, id: goes.id}}, now)
+	c.queueWindowUpdates(now)
+	comes := c.peerStream(5)
+	if _, err := comes.Write([]byte{1}); err != nil {
 		t.Fatal(err)
 	}
-	c.queueWindowUpdates(now) // same count as before the removal
-	if len(c.ready) != 1 || c.ready[0] != next || c.backlog != 1 {
-		t.Fatal("replacement stream was missed")
-	}
-}
-
-func BenchmarkWindowPass(b *testing.B) {
-	c := newConn(Config{})
-	for id := uint64(1); id < 256; id += 2 {
-		c.peerStream(id)
-	}
-	now := time.Now()
 	c.queueWindowUpdates(now)
-	for b.Loop() {
-		c.queueWindowUpdates(now)
+	if len(c.ready) != 1 || c.ready[0] != comes || c.backlog != 1 {
+		t.Fatalf("%d streams have something to send, of %d bytes: want the new one, and 1", len(c.ready), c.backlog)
+	}
+	if !slices.Equal(c.all, []*Stream{stays, comes}) || len(c.streams) != 2 {
+		t.Fatalf("%d streams in the row and %d in the map, want the two that are open", len(c.all), len(c.streams))
 	}
 }

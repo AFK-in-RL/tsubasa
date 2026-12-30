@@ -187,6 +187,9 @@ func (s *Sent) Repair(last uint64, k int, share, reads float64) (_ uint16, coded
 	return uint16(h), coded
 }
 
+// Pass has no repair be of the packets up to number n any more.
+func (s *Sent) Pass(n uint64) { s.first = max(s.first, n+1) }
+
 // Forget lets go of the packets, if none has gone after t.
 func (s *Sent) Forget(t time.Time) {
 	if s.ring != nil && !s.ring[(s.next-1)%uint64(len(s.ring))].at.After(t) {

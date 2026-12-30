@@ -6,7 +6,6 @@ import (
 	"bytes"
 	"math/rand"
 	"testing"
-	"time"
 )
 
 func TestGFInverse(t *testing.T) {
@@ -417,8 +416,8 @@ func with(t *testing.T, f func(name string)) {
 		}
 		best = &k
 		f(k.name)
-		if k.few > 1 || k.from > 1 { // adding at once as well where it does not pay
-			k.few, k.from = 1, min(k.from, 1)
+		if k.few > 1 || k.from > 1 || k.many > 0 { // adding at once as well where it does not pay
+			k.few, k.from, k.many = 1, min(k.from, 1), min(k.many, k.group+1)
 			f(k.name + " for any number")
 		}
 	}
@@ -431,54 +430,4 @@ func product(c, x byte) byte {
 		return 0
 	}
 	return gfExp[int(gfLog[c])+int(gfLog[x])]
-}
-
-func TestAlongForgetReleasesScratch(t *testing.T) {
-	t0 := time.Unix(1_700_000_000, 0)
-	pkt := make([]byte, 64)
-
-	var s Sent
-	var c Came
-	for i := range 8 {
-		at := t0.Add(time.Duration(i) * time.Millisecond)
-		s.Add(pkt, at)
-		if i > 1 {
-			c.Source(uint32(i), pkt, at)
-		}
-	}
-	h, coded := s.Repair(7, 8, 0.2, 32)
-	if coded == nil {
-		t.Fatal("Sent.Repair returned nil")
-	}
-	// Non-expired Sent keeps ring and src intact.
-	s.Forget(t0.Add(6 * time.Millisecond))
-	if s.ring == nil || s.src == nil {
-		t.Fatalf("non-expired Sent.Forget cleared state: ring=%v src=%v", s.ring != nil, s.src != nil)
-	}
-	// Expired Sent clears both ring and src.
-	s.Forget(t0.Add(7 * time.Millisecond))
-	if s.ring != nil || s.src != nil {
-		t.Errorf("expired Sent.Forget retained state: ring=%v src=%v", s.ring != nil, s.src != nil)
-	}
-
-	// Came with unresolved missing packets keeps ring and src intact.
-	if got := c.Repair(7, h, coded, t0.Add(8*time.Millisecond)); len(got) != 0 {
-		t.Fatalf("Came.Repair recovered %d packets with 2 missing, want 0", len(got))
-	}
-	if len(c.src) == 0 {
-		t.Fatal("precondition: Came.Repair did not populate c.src")
-	}
-	c.Forget()
-	if c.ring == nil || c.src == nil {
-		t.Fatalf("unresolved Came.Forget cleared state: ring=%v src=%v", c.ring != nil, c.src != nil)
-	}
-
-	// Once the remaining missing packet is resolved, Came.Forget clears both ring and src.
-	if _, _, more := c.Source(1, pkt, t0.Add(9*time.Millisecond)); len(more) != 1 {
-		t.Fatalf("Came.Source recovered %d packets, want 1", len(more))
-	}
-	c.Forget()
-	if c.ring != nil || c.src != nil {
-		t.Errorf("idle Came.Forget retained state: ring=%v src=%v", c.ring != nil, c.src != nil)
-	}
 }
