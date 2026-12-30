@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/gob"
 	"errors"
 	"io"
 	mrand "math/rand"
@@ -617,5 +618,37 @@ func BenchmarkWindowPass(b *testing.B) {
 	c.queueWindowUpdates(now)
 	for b.Loop() {
 		c.queueWindowUpdates(now)
+	}
+}
+
+func TestFreezeThawSetLastEnd(t *testing.T) {
+	now := time.Now()
+	cfg := Config{Reads312: func() bool { return true }, Send: func(uint8, []byte, bool) error { return nil }}
+	pkt := func(pn, first uint64, idx int, off uint64, data string) []byte {
+		p := putUv(putUv(nil, pn), pn-10)
+		p = appendStream(p, 1, off, []byte(data), false)
+		return appendMember(p, idx, false, pn-first)
+	}
+	c := newConn(cfg)
+	c.onPacketOn(0, pkt(11, 10, 1, 8, "bbbbbbbb"), now)
+	c.onPacketOn(0, pkt(12, 12, 0, 16, "cccccccc"), now)
+
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(c.freeze()); err != nil {
+		t.Fatal(err)
+	}
+	var dec Frozen
+	if err := gob.NewDecoder(&buf).Decode(&dec); err != nil {
+		t.Fatal(err)
+	}
+	c2, _ := Thaw(cfg, &dec)
+	c2.Drop()
+	<-c2.Ended()
+
+	c2.onPacketOn(0, pkt(10, 10, 0, 0, "aaaaaaaa"), now)
+	i, ok := c2.findSet(10)
+	if !ok || !c2.sets[i].bare || c2.store.slot(10).b != nil || c2.store.slot(11).b != nil {
+		t.Fatalf("thawed stripe did not bare and free: ok=%v bare=%v kept0=%v kept1=%v",
+			ok, ok && c2.sets[i].bare, c2.store.slot(10).b != nil, c2.store.slot(11).b != nil)
 	}
 }
