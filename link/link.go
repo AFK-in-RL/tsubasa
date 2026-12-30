@@ -721,11 +721,20 @@ func (l *Link) Encode(app []byte) ([][]byte, error) {
 	if err != nil {
 		return nil, err
 	}
+	seq := l.sendSeq.Add(1) - 1 // 0-based per-link application datagram sequence
+	// As in AppendStream, build a single short DATA frame where it will be sealed.
+	if !fecOn && l.along == nil && short && len(chunks) == 1 && !chunks[0].Frag {
+		at := l.sess.HeaderSize()
+		dst := make([]byte, 0, l.sess.Overhead()+frame.DataShort+len(app))
+		f := frame.AppendDataShort(dst[:at], app, seq)
+		wire, _ := l.sealAs(dst, l.ps.pick(), f[at:], 0, true, false, now)
+		return [][]byte{wire}, nil
+	}
 	room := 0
 	if l.along != nil {
 		room = frame.SourceHdr
 	}
-	inners, err := l.buildInners(app, chunks, short, room)
+	inners, err := l.buildInners(app, chunks, short, room, seq)
 	if err != nil {
 		return nil, err
 	}
@@ -1227,14 +1236,13 @@ func planned(into []sizing.Chunk, p sizing.Params, hdr, n int) (chunks []sizing.
 }
 
 // buildInners turns sizing chunks into inner DATA/FRAG frames, each behind so much room.
-func (l *Link) buildInners(app []byte, chunks []sizing.Chunk, short bool, room int) ([][]byte, error) {
+func (l *Link) buildInners(app []byte, chunks []sizing.Chunk, short bool, room int, seq uint32) ([][]byte, error) {
 	behind := func(f []byte) []byte {
 		if room == 0 {
 			return f
 		}
 		return append(make([]byte, room, room+len(f)), f...)
 	}
-	seq := l.sendSeq.Add(1) - 1 // 0-based per-link application datagram sequence
 	if len(chunks) == 1 && !chunks[0].Frag {
 		if short {
 			return [][]byte{frame.AppendDataShort(make([]byte, room, room+frame.DataShort+len(app)), app, seq)}, nil
