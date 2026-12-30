@@ -13,6 +13,21 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 313.91 — 2026-12-30
+
+- **Russia's firewall lets a name through at UDP 443 and 8443, and at no other port**, as derpcrawler, on X, measured there. With
+  `server-ports = [443, 8443]` yamabiko goes to those two ports of its servers, to both, and to no other; when one is closed all goes
+  on by the other. The panel has it in Settings, Wire. The server stays as it is: on Linux it answers at every UDP port that no
+  program has, if the provider lets them in. In a node's link it is `ports=443,8443`, for `tsubasa-tun` `-server-ports`, and a server's
+  `-listen` takes several ports by commas.
+  ([What to do there](docs/setups.md#where-each-connection-is-cut-after-a-few-packets))
+- **A name that you give later is tried at once.** When it was known that connections are cut there, a new one had no turn for a day.
+  (Found by derpcrawler.)
+- **That they are cut is found out sooner, and from far away too.** Such a firewall stands at your door, and what the server says has
+  come all the way before it is counted. Measured so, by one route, the slowest request of the first seconds takes 0.5 s over 40 ms
+  there and back, for 2.1, 0.6 over 60 ms, for 2.4, and 1.9 over 200 ms, for 6.7; after that each takes what it does without a
+  firewall. With several routes to a server that far it holds now as well. A server of 313.90 does for all of it.
+
 ## 313.90 — 2026-12-30
 
 - **Made for Russia's firewall: where each connection has a few packets and then none, a session goes on by one after
