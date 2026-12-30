@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/rand"
 	"errors"
+	"github.com/AFK-in-RL/tsubasa/internal/fec"
 	"io"
 	mrand "math/rand"
 	"slices"
@@ -651,5 +652,38 @@ func BenchmarkIdleWindowPass(b *testing.B) {
 	c.queueWindowUpdates(now)
 	for b.Loop() {
 		c.queueWindowUpdates(now)
+	}
+}
+
+func TestSetBareSkipsTrailingCopy(t *testing.T) {
+	now := time.Now()
+	c := newConn(Config{Reads312: func() bool { return true }})
+	pkt := func(pn, first uint64, idx int, dup bool, off uint64, data string) []byte {
+		var p []byte
+		if dup {
+			p = reportPart(nil, []byte{fCopy})
+		}
+		p = putUv(putUv(p, pn), pn-1)
+		p = appendStream(p, 1, off, []byte(data), false)
+		return appendMember(p, idx, false, pn-first)
+	}
+	p10 := pkt(10, 10, 0, false, 0, "aaaa1111")
+	p11 := pkt(11, 10, 1, false, 8, "bbbb2222")
+	p12 := pkt(12, 10, 2, true, 16, "cccc3333")
+	p13 := pkt(13, 13, 0, false, 24, "dddd4444")
+
+	c.onPacketOn(0, p11, now)
+	c.onPacketOn(1, p12, now)
+	c.onPacketOn(0, p13, now)
+	i, ok := c.findSet(10)
+	if !ok || c.sets[i].bare || c.store.slot(11) == nil || c.store.slot(11).b == nil {
+		t.Errorf("incomplete stripe bared early: ok=%v bare=%v", ok, ok && c.sets[i].bare)
+	}
+	_, coded := fec.NewBlock([][]byte{ownPart(p10), ownPart(p11), ownPart(p12)}).Repair(0)
+	rep := appendRepair(putUv(putUv(nil, 14), 13), 10, 2, 3, false, true, 0, coded)
+	c.onPacketOn(0, rep, now)
+	if !ok || !c.sets[i].whole || c.rebuilt != 1 || !c.store.got(10) || c.stream(1).recvNext != 32 {
+		t.Fatalf("1 repair did not rebuild packet 0: whole=%v rebuilt=%d got10=%v next=%d",
+			ok && c.sets[i].whole, c.rebuilt, c.store.got(10), c.stream(1).recvNext)
 	}
 }
