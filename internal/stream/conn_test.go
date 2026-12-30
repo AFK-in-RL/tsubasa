@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
+	"encoding/gob"
 	"errors"
 	"github.com/AFK-in-RL/tsubasa/internal/fec"
 	"io"
@@ -685,5 +686,37 @@ func TestSetBareSkipsTrailingCopy(t *testing.T) {
 	if !ok || !c.sets[i].whole || c.rebuilt != 1 || !c.store.got(10) || c.stream(1).recvNext != 32 {
 		t.Fatalf("1 repair did not rebuild packet 0: whole=%v rebuilt=%d got10=%v next=%d",
 			ok && c.sets[i].whole, c.rebuilt, c.store.got(10), c.stream(1).recvNext)
+	}
+}
+
+func TestFreezeThawSetLastEnd(t *testing.T) {
+	now := time.Now()
+	cfg := Config{Reads312: func() bool { return true }, Send: func(uint8, []byte, bool) error { return nil }}
+	pkt := func(pn, first uint64, idx int, off uint64, data string) []byte {
+		p := putUv(putUv(nil, pn), pn-10)
+		p = appendStream(p, 1, off, []byte(data), false)
+		return appendMember(p, idx, false, pn-first)
+	}
+	c := newConn(cfg)
+	c.onPacketOn(0, pkt(11, 10, 1, 8, "bbbbbbbb"), now)
+	c.onPacketOn(0, pkt(12, 12, 0, 16, "cccccccc"), now)
+
+	var buf bytes.Buffer
+	if err := gob.NewEncoder(&buf).Encode(c.freeze()); err != nil {
+		t.Fatal(err)
+	}
+	var dec Frozen
+	if err := gob.NewDecoder(&buf).Decode(&dec); err != nil {
+		t.Fatal(err)
+	}
+	c2, _ := Thaw(cfg, &dec)
+	c2.Drop()
+	<-c2.Ended()
+
+	c2.onPacketOn(0, pkt(10, 10, 0, 0, "aaaaaaaa"), now)
+	i, ok := c2.findSet(10)
+	if !ok || !c2.sets[i].bare || c2.store.slot(10).b != nil || c2.store.slot(11).b != nil {
+		t.Fatalf("thawed stripe did not bare and free: ok=%v bare=%v kept0=%v kept1=%v",
+			ok, ok && c2.sets[i].bare, c2.store.slot(10).b != nil, c2.store.slot(11).b != nil)
 	}
 }
