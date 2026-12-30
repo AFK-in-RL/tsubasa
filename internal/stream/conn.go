@@ -2451,6 +2451,7 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	if trips > 0 {
 		c.halvedAt = now
 	}
+	clear(c.ready) // unsent streams may have been reset since the last turn
 	c.ready = c.ready[:0]
 	c.mu.Lock()
 	ss := c.all // others are put behind these meanwhile, and only reap takes any out
@@ -2625,6 +2626,7 @@ func (c *Conn) fill(b []byte, maxPacket int, frames []sentFrame) ([]byte, []sent
 		more := s.hasSendable(c.creditLeft())
 		s.mu.Unlock()
 		if !more {
+			c.ready[n-1] = nil
 			c.ready = c.ready[:n-1]
 			continue
 		}
@@ -2650,6 +2652,7 @@ func (c *Conn) fillBehind(b []byte, maxPacket int, frames []sentFrame) ([]byte, 
 		if more {
 			break // the packet is full
 		}
+		c.ready[0] = nil
 		c.ready = c.ready[1:]
 		if len(b) == had {
 			continue
