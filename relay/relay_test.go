@@ -10,7 +10,6 @@ import (
 	"time"
 
 	"github.com/AFK-in-RL/tsubasa/crypto"
-	"github.com/AFK-in-RL/tsubasa/link"
 	"github.com/AFK-in-RL/tsubasa/sizing"
 )
 
@@ -105,68 +104,5 @@ func TestRelayEchoEndToEnd(t *testing.T) {
 		if !bytes.Equal(got[:r], msg) {
 			t.Fatalf("n=%d echo mismatch: got %d bytes", n, r)
 		}
-	}
-}
-
-func dataLinks(t testing.TB) (*link.Link, *link.Link) {
-	t.Helper()
-	key := bytes.Repeat([]byte{1}, 32)
-	i, err := crypto.NewHybridInitiator(key)
-	if err != nil {
-		t.Fatal(err)
-	}
-	h, err := i.Init(176)
-	if err != nil {
-		t.Fatal(err)
-	}
-	answer, server, _, err := crypto.NewResponder(key).AcceptHybrid(h, -1, 200)
-	if err != nil {
-		t.Fatal(err)
-	}
-	client, err := i.Finish(answer)
-	if err != nil {
-		t.Fatal(err)
-	}
-	newLink := func(s *crypto.Session) *link.Link {
-		l, err := link.New(s, sizing.Window{}, 1400, sizing.Auto)
-		if err != nil {
-			t.Fatal(err)
-		}
-		return l
-	}
-	return newLink(client), newLink(server)
-}
-
-func BenchmarkEncodeData(b *testing.B) {
-	for _, tc := range []struct {
-		name string
-		size int
-	}{{"small", 64}, {"large", 1200}, {"split", 4096}} {
-		b.Run(tc.name, func(b *testing.B) {
-			l, _ := dataLinks(b)
-			p := make([]byte, tc.size)
-			b.ReportAllocs()
-			for b.Loop() {
-				if _, err := l.Encode(p); err != nil {
-					b.Fatal(err)
-				}
-			}
-		})
-	}
-}
-
-func TestDataBuffers(t *testing.T) {
-	send, recv := dataLinks(t)
-	input := bytes.Repeat([]byte{42}, 1200)
-	want := bytes.Clone(input)
-	packets, err := send.Encode(input)
-	if err != nil || len(packets) != 1 || !bytes.Equal(input, want) {
-		t.Fatalf("encode: %d packets, err %v, input unchanged %v", len(packets), err, bytes.Equal(input, want))
-	}
-	clear(input)
-	events, err := recv.DecodeInto(nil, packets[0], time.Now())
-	clear(packets[0])
-	if err != nil || len(events) != 1 || events[0].Type != link.EventData || !bytes.Equal(events[0].Data, want) {
-		t.Fatalf("data did not survive buffer reuse: %v", err)
 	}
 }

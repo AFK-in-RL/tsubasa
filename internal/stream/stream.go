@@ -414,13 +414,8 @@ func (s *Stream) tellDue() bool {
 	if kept >= s.said+s.step {
 		return true
 	}
-	limit := kept + s.window()
-	// Below recvMax, only a wrap could make the second sample matter.
-	// With windowStep = 8, the increment is less than 1<<61.
-	if limit < s.recvMax && s.recvMax < 1<<63 {
-		return false
-	}
-	return limit >= s.recvMax+s.window()/windowStep
+	w := s.window()
+	return kept+w >= s.recvMax+w/windowStep
 }
 
 // window is how far ahead of its reader the stream lets the peer send: four times what the reader
