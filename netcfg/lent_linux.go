@@ -13,16 +13,22 @@ import (
 	"github.com/AFK-in-RL/tsubasa/internal/command"
 )
 
-// systemPorts is where this system has the ports of its own programs' flows.
-func systemPorts() (first, last int) {
+func parseSystemPorts(raw string) (first, last int) {
 	first, last = 32768, 60999
-	if b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range"); err == nil {
-		var a, z int
-		if n, _ := fmt.Sscan(string(b), &a, &z); n == 2 && 0 < a && a < z && z < 65535 {
-			first, last = a, z
-		}
+	var a, z int
+	if n, _ := fmt.Sscan(raw, &a, &z); n == 2 && 0 < a && a < z && z <= 65535 {
+		first, last = a, z
 	}
 	return first, last
+}
+
+// systemPorts is where this system has the ports of its own programs' flows.
+func systemPorts() (first, last int) {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		return 32768, 60999
+	}
+	return parseSystemPorts(string(b))
 }
 
 // lend has no client of nets go out by a port that is the host's (lendRules), until undo, and says

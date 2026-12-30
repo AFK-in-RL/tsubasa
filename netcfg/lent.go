@@ -43,17 +43,18 @@ func lendRules(name string, nets []backNet, own []uint16, first, last int) strin
 	return strings.NewReplacer("TABLE", name, "ELEMENTS", elements, "LENDS", lends.String()).Replace(`table inet TABLE
 delete table inet TABLE
 table inet TABLE {
-	set hosts { type inet_proto . inet_service; flags dynamic; size 65535;ELEMENTS }
+	set own { type inet_proto . inet_service;ELEMENTS }
+	set hosts { type inet_proto . inet_service; flags dynamic,timeout; timeout 24h; size 65535; }
 	chain asked {
 		type nat hook prerouting priority -94; policy accept;
 		meta l4proto != { tcp, udp } return
 		fib daddr type != local return
-		socket transparent { 0, 1 } add @hosts { meta l4proto . th dport }
+		socket transparent { 0, 1 } update @hosts { meta l4proto . th dport }
 	}
 	chain lends {
 		type nat hook postrouting priority 99; policy accept;
 		meta l4proto != { tcp, udp } return
-		meta l4proto . th sport != @hosts return
+		meta l4proto . th sport != @own meta l4proto . th sport != @hosts return
 LENDS	}
 }
 `)
@@ -64,13 +65,16 @@ LENDS	}
 func lentPorts(first, last int, own []uint16) (from, to int) {
 	from, to = first, first-1
 	at := first
-	for _, p := range append(slices.Sorted(slices.Values(own)), uint16(last+1)) {
-		if p := min(int(p), last+1); p >= first {
+	for _, p := range slices.Sorted(slices.Values(own)) {
+		if p := int(p); p >= first && p <= last {
 			if p-at > to-from+1 {
 				from, to = at, p-1
 			}
 			at = p + 1
 		}
+	}
+	if last+1-at > to-from+1 {
+		from, to = at, last
 	}
 	return from, to
 }

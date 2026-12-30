@@ -3,10 +3,12 @@
 package relay
 
 import (
+	"fmt"
 	"maps"
 	"math/rand/v2"
 	"net"
 	"net/netip"
+	"os"
 	"slices"
 	"sync"
 	"sync/atomic"
@@ -36,14 +38,57 @@ type freePorts struct {
 const (
 	// Clear of where systems take the ports of their own flows from.
 	freeFirst, freeLast = 10000, 32767
+	freeUnprivFirst     = 1024
 	freeTold            = 7 // how many a session is told of
 	freeSpare           = 64
 )
 
+// freePortRange picks a port range clear of the host's ephemeral range [sysFirst, sysLast] when
+// enough ports remain outside it, preferring [freeFirst, freeLast] and falling back to it only
+// when the host range leaves fewer than freeSpare unprivileged ports.
+func freePortRange(sysFirst, sysLast int) (first, last int) {
+	if !(0 < sysFirst && sysFirst < sysLast && sysLast <= 65535) {
+		return freeFirst, freeLast
+	}
+	pickOutside := func(lo, hi int) (bestLo, bestHi int) {
+		bestLo, bestHi = lo, lo-1
+		candidates := [][2]int{
+			{lo, min(hi, sysFirst-1)},
+			{max(lo, sysLast+1), hi},
+		}
+		for _, c := range candidates {
+			if c[1]-c[0]+1 > bestHi-bestLo+1 {
+				bestLo, bestHi = c[0], c[1]
+			}
+		}
+		return bestLo, bestHi
+	}
+	if lo, hi := pickOutside(freeFirst, freeLast); hi-lo+1 >= freeSpare {
+		return lo, hi
+	}
+	if lo, hi := pickOutside(freeUnprivFirst, 65535); hi-lo+1 >= freeSpare {
+		return lo, hi
+	}
+	return freeFirst, freeLast
+}
+
+func hostFreePortRange() (first, last int) {
+	b, err := os.ReadFile("/proc/sys/net/ipv4/ip_local_port_range")
+	if err != nil {
+		return freeFirst, freeLast
+	}
+	var a, z int
+	if n, _ := fmt.Sscan(string(b), &a, &z); n != 2 {
+		return freeFirst, freeLast
+	}
+	return freePortRange(a, z)
+}
+
 // SparePorts draws the free ports for a run of a server (Config.Spare).
 func SparePorts() (ports []uint16) {
+	first, last := hostFreePortRange()
 	for range freeSpare {
-		if p := vacantPort(); p != 0 && !slices.Contains(ports, p) {
+		if p := vacantPortIn(first, last); p != 0 && !slices.Contains(ports, p) {
 			ports = append(ports, p)
 		}
 	}
@@ -73,8 +118,13 @@ func vacant(port int) bool {
 
 // vacantPort is a port that no program has just now.
 func vacantPort() uint16 {
+	first, last := hostFreePortRange()
+	return vacantPortIn(first, last)
+}
+
+func vacantPortIn(first, last int) uint16 {
 	for range 20 {
-		if p := freeFirst + rand.IntN(freeLast-freeFirst+1); vacant(p) {
+		if p := first + rand.IntN(last-first+1); vacant(p) {
 			return uint16(p)
 		}
 	}
