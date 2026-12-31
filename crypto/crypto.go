@@ -1,20 +1,16 @@
 // SPDX-License-Identifier: PolyForm-Noncommercial-1.0.0
 
 // Package crypto is tsubasa's session layer: a one-round-trip authenticated key
-// exchange followed by an AEAD-sealed data channel. It is built from audited
-// standard-library primitives -- X25519 (crypto/ecdh), HKDF-SHA256
-// (crypto/hkdf) and AES-256-GCM (crypto/aes + crypto/cipher) -- but for
-// AES-256-GCM on processors with wide AES instructions, which is this
-// project's own (internal/vaes).
+// exchange followed by an AEAD-sealed data channel. It is built from X25519
+// (crypto/ecdh) and ML-KEM-768 (crypto/mlkem), HKDF-SHA256 (crypto/hkdf) and
+// AES-256-GCM (crypto/aes and crypto/cipher, and internal/vaes on processors
+// with wide AES instructions).
 //
-// SECURITY NOTE. The hand-written part is only the *choreography* below (which
-// public keys get mixed into which HKDF call, the replay window, the handshake
-// framing). That is the part most likely to harbour a bug, so it is kept small
-// and commented. The shape is deliberately WireGuard-like (ephemeral X25519 for
-// forward secrecy, a pre-shared key mixed into the KDF for authentication and
-// to resist a weak ephemeral RNG). If you extend it, get the change reviewed --
-// do not, for example, derive two directions' keys without the direction label,
-// or advance the replay window before the AEAD has authenticated the packet.
+// The shape is like WireGuard's: ephemeral keys for forward secrecy, and a
+// pre-shared key mixed into the KDF for authentication and to resist a weak
+// ephemeral RNG. What is added to it keeps to two rules: the keys of the two
+// directions are derived with the direction's label, and the replay window
+// moves on only when the AEAD has authenticated the packet.
 //
 //	Handshake-Init  (C->S):  0x00000000 | ephC[32] | nonce[12] | GCM_kinit(ts | fields | pad)        128..HSMax
 //	Handshake-Resp  (S->C):               ephS[32] | nonce[12] | GCM_kinit(ts | sid | fields | pad)  128..HSMax

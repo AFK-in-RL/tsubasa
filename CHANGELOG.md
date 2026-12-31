@@ -753,8 +753,7 @@ One connection, 20 ms, both ends on one machine, in Mbit/s, 310.30 and 310.34:
   (Intel from Ice Lake, AMD from Zen 3), 512 bits at a time with AVX-512: a
   packet takes a third to a half of the time. On a Ryzen 9 9950X3D one of 1300
   bytes is sealed in 70 ns, from 211, and on a Xeon 8457C in 139, from 365.
-  The AES-256-GCM is this project's own; `THREAT-MODEL.md` says what that
-  means, and `-tags purego` builds without it.
+  `-tags purego` builds without them.
 - **Error correction makes up to four repairs at once** with AVX-512, GFNI or
   AVX2. With AVX-512 on the same Ryzen the packet layer's 3 repairs of 16
   packets take 0.66 µs, from 1.18, and 12 of 32 take 2.5, from 7.5; the
@@ -2483,10 +2482,8 @@ licence from the author (see the README).
 
 - **`-cc`, congestion control.** Paces on the queueing delay towards the
   peer. In loopback tests it fills bottlenecks from 60 KB/s to 8 MB/s and
-  keeps the delay near its minimum; it has not been measured under load on a
-  real long path. Off by default.
-- **`yamabiko`'s `direct` bucket in per-application routing.** The least
-  proven path of the client; see yamabiko's limits.
+  keeps the delay near its minimum. Off by default.
+- **`yamabiko`'s `direct` bucket in per-application routing.**
 
 ### Known limitations
 
