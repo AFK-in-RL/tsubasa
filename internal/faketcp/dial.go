@@ -37,6 +37,8 @@ type Conn struct {
 	reading   sync.Mutex
 	more      []byte // datagrams of the last packet read that are still to be given out
 	first     uint32 // the number of the first byte that comes
+	at        int    // offset of the last datagram Read returned, from first
+	nextAt    int    // offset of the next datagram in more
 	ahead     bool   // Ahead
 	mtu       func() int
 	again     int // how often Again was called
@@ -111,6 +113,7 @@ func (c *Conn) take(seg segment) []byte {
 	}
 	if len(data) > 0 {
 		c.ahead = seg.seq != c.first
+		c.nextAt = int(int32(seg.seq - c.first))
 	}
 	return data
 }
@@ -128,6 +131,10 @@ func (c *Conn) takes() uint32 {
 
 // Ahead says that what was read last is not what the other end said first, which is lost, or on its way still.
 func (c *Conn) Ahead() bool { return c.ahead }
+
+// At is the stream offset of what Read returned last, from the first byte the
+// server sent. Handshakes use it to join segments, not their order of arrival.
+func (c *Conn) At() int { return c.at }
 
 // MTU is how long a packet may be on the way there by what the two ends have said, and a router between them that makes them
 // say less.
@@ -219,6 +226,7 @@ func (c *Conn) Read(b []byte) (n int, err error) {
 	}
 	d, more := cut(c.more)
 	c.more = more
+	c.at, c.nextAt = c.nextAt, c.nextAt+len(d)
 	return copy(b, d), nil
 }
 
