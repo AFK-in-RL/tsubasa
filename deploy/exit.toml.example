@@ -26,7 +26,7 @@ tun-addr = "10.9.0.1/24"   # the tunnel's own network: this end is .1, the clien
 gateway  = true            # send the clients' traffic on to the internet (forwarding and NAT, undone on exit)
 streams  = true            # open the clients' TCP connections here: yamabiko sends TCP as streams where the exit takes them
 fec      = true            # error correction: the client has [fec] enabled = true
-multi    = true            # more than one client, each with a tun-addr of its own: 10.9.0.2, 10.9.0.3, ...
+multi    = true            # more than one client: 10.9.0.2, 10.9.0.3, ...; of two that say the same the later goes by another here
 
 # Where the clients' networks slow UDP down or stop it: the same port under TCP
 # headers as well (fake-TCP). Open it for TCP too in the provider's firewall, and
@@ -36,6 +36,10 @@ multi    = true            # more than one client, each with a tun-addr of its o
 # This host's own firewall it sees to itself, by rules that go when it ends, and
 # the log says which (docs/how-it-works.md). To have it left alone:
 # firewall = false
+
+# Where a client's network cuts each connection that is begun there after a few
+# packets this server begins them, when the client asks. To have it not do that:
+# knock = false
 
 # The clients are kept apart: a packet from one for another's inner address is
 # dropped. To let them reach each other through this machine (a yamabiko that

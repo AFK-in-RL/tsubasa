@@ -220,12 +220,24 @@ const CapOutsiders Caps = 1 << 27
 // CapCredit: the end puts no more on a path's flow than the other says that one carries (frame.FieldCredit).
 const CapCredit Caps = 1 << 28
 
+// CapLine: a server that announces it says what it measures of the way to its client, and
+// takes from one that has been there before what that was then (frame.FieldCarried).
+const CapLine Caps = 1 << 29
+
+// CapKnock: the end sends, when the peer asks (frame.FieldKnock), a datagram from one of its ports to the peer's
+// address at the port the peer will open a flow from, before the peer's first datagram on that flow. A network that
+// counts the datagrams of a flow from the end that began it does not count such a flow as one that began on the peer.
+const CapKnock Caps = 1 << 31
+
+// CapLast: the end has a stream go after the others whose address begins with "last/" (stream.Conn.OpenLast).
+const CapLast Caps = 1 << 32
+
 // Bits 1 and 2 are not used: releases that spoke version 1 announced an earlier form of
 // streams with them. Nor are 9 to 11, 13 and 14: builds before 312 was released had its parts
 // with those, one by one.
 
 // Capabilities is what this build announces.
-const Capabilities Caps = CapPQ | CapStream | CapDatagram | Cap310 | CapBack | Cap312 | CapTwoKeys | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed | CapElsewhere | CapNamed | CapThirds | CapBrief | CapRuns | CapOutsiders | CapCredit
+const Capabilities Caps = CapPQ | CapStream | CapDatagram | Cap310 | CapBack | Cap312 | CapTwoKeys | CapWaits | CapDatagramPacket | CapAnyCut | CapProbed | CapElsewhere | CapNamed | CapThirds | CapBrief | CapRuns | CapOutsiders | CapCredit | CapLine | CapKnock | CapLast
 
 // Optional handshake fields.
 const (

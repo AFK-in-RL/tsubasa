@@ -70,6 +70,8 @@ func (c Config) shaped() bool { return c.Obfs || c.lookQUIC() || c.lookSegments(
 // (which sent again 300, 600, 1200 and 2400 ms after its first flight).
 const lookResend = 300 * time.Millisecond
 
+const sitesAtOnce = 4 // Client.atOnce
+
 // How long the look's site is given to take a connection, and to answer when it is asked
 // what its answer looks like; and how often it is asked, and again (its certificate changes).
 const (

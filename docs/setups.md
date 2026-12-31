@@ -51,10 +51,11 @@ TSUBASA_PASSWORD='a long random secret' \
 
 `-gateway` sends on what comes as packets (UDP, DNS) and `-streams` opens the
 TCP connections; an exit wants both. (One older than 312.25 needs `-obfs` too,
-where its clients obfuscate.) `-multi` takes more than one client, each with a
-`tun-addr` of its own (yamabiko picks one when a link is pasted into it), or list
+where its clients obfuscate.) `-multi` takes more than one client, or list
 them with a password each in a `-peers` file. Without it two clients take turns,
-and answers to UDP go to the wrong one.
+and answers to UDP go to the wrong one. (yamabiko picks a `tun-addr` when a link is pasted
+into it, and where two have the same, the server has the later one go by another. One of up to
+313.90 does not: give each its own.)
 
 What a client pastes into yamabiko's panel, the same command prints with
 `-link server.example` added, the address the server is reached at: one
@@ -115,12 +116,52 @@ that is to be reached by the other has a route there for its address, made befor
 network in `route.direct` too. 313.33 takes them out; with that one a table of its own does it:
 `ip route add default via 192.0.2.1 dev wan2 table 100` and `ip rule add to 203.0.113.9 lookup 100`.
 
+## Small machines in front of a server
+
+A server at the far end of a private line often has no address of its own on the internet. A small machine in front of
+the line hands a port on to it, and that is where your devices connect. The cheap ones are fast for a while and are then
+held to a few megabits, in the evening above all. Take several, and use them all at once:
+
+1. **On each, hand a UDP port on to the server.** Nothing of tsubasa runs there, and they cannot read what passes. With
+   the server at `10.0.0.2`:
+
+   ```bash
+   sysctl -w net.ipv4.ip_forward=1
+   iptables -t nat -A PREROUTING -p udp --dport 15300 -j DNAT --to-destination 10.0.0.2:15300
+   iptables -t nat -A POSTROUTING -p udp -d 10.0.0.2 --dport 15300 -j MASQUERADE
+   ```
+
+   That is gone after a restart, unless your system keeps its firewall's rules.
+2. **In yamabiko add the server once for each of them**: the same password, the small machine's address, and a name of
+   its own.
+3. **Make a lane of them**, shared by connection, and let everything go by it:
+
+   ```toml
+   active = "front"
+
+   [lanes]
+   front = ["by:connection", "front1", "front2", "front3"]
+   ```
+
+   In the panel: Settings, Routing, and then "All else" on the front page.
+
+Each connection goes by the one through which it is done first. One that is held back gets few, and one that is silent
+none. Websites see the server's address whichever it was, so you stay logged in. A single connection goes by one of them,
+so a download has all of them together if its program opens several. Leave `paths` at 1.
+
 ## Where each connection is cut after a few packets
 
 Russia's firewall does that to connections to the addresses of many data centres abroad, and others may. The tunnel comes
 up, the first page begins, and then all stands still. yamabiko's log says `flows to ADDRESS are cut after 20 datagrams or so`,
 and from then on it goes by one connection after another. That is enough for messages and small pages
-([how](how-it-works.md#the-quic-look)). For more, in this order:
+([how](how-it-works.md#the-quic-look)).
+
+**First update both ends.** On a home line in such a network, connections that the server begins were not cut. From 314.67 on
+yamabiko has the server begin them, finds out by itself whether that helps, and says `flows to ADDRESS that the server begins
+go on`. Then you have full speed, by whatever site's name, and need nothing of what follows. It cannot help where the router or
+the provider gives each connection another port, as many mobile networks do.
+
+If it does not say so, in this order:
 
 1. **A name that gets through, at a port where it does.** Take `look = "quic"` (with fake-TCP `"tls"`), and give `look-name` a site that
    you know to load at full speed there, or several with commas between them: `look-name = "a.example.org, b.example.org"`. Have
@@ -139,6 +180,26 @@ and from then on it goes by one connection after another. That is enough for mes
 At the server, `-look-site HOST:443` fixes the site that strangers find there. Without it the server carries them to the sites
 that your clients name, and connects to those itself. If it is to stay away from some network altogether, its firewall can see
 to that: `iptables -A OUTPUT -d 203.0.113.0/24 -j REJECT`.
+
+## A machine that sets its own routes
+
+Where BGP, or you, say what goes where, yamabiko can make its network adapter and leave the rest alone:
+
+```toml
+tun-addr = "10.9.0.2/24,fd09::2/64"   # the server has -tun-addr 10.9.0.1/24,fd09::1/64
+let-in = true                         # connections may begin at the server's side too
+
+[route]
+auto = false                          # no routes, no DNS
+ipv6 = "tunnel"                       # for the IPv6 address of the adapter
+
+[streams]
+tcp = false                           # TCP as packets, with the addresses it has
+```
+
+What you route into the adapter goes to the server and comes back from there, by IPv4 and IPv6. The way to the
+server itself must not lead into the adapter. One small nftables table stays on Linux: it keeps others on your
+own network from sending to the adapter's address, and touches nothing that is routed.
 
 ## By way of another server
 
@@ -187,7 +248,8 @@ works](how-it-works.md#a-network-of-ones-own-machines) has the commands.
 addresses, when
 
 - the server runs with `-client-to-client`, and with `-multi` or `-peers`;
-- each has an inner address of its own (`tun-addr`, `-tun-addr`);
+- each has an inner address of its own (`tun-addr`, `-tun-addr`): one that another has as well
+  is had by the address that the server's log says it goes by;
 - a yamabiko that is to be reached has `let-in = true`: left out, nothing that begins at
   the server's side comes in to it, whoever sends it.
 

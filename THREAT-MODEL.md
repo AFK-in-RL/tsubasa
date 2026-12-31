@@ -82,8 +82,13 @@ that they matter.
 - **DNS leaks (mode-dependent).** yamabiko's TUN mode hands the TUN adapter
   the resolvers given in `dns`, reached through the tunnel. That is not
   airtight: on Linux it needs systemd-resolved (otherwise the system's
-  resolvers stay, and yamabiko logs it), and Windows may still ask another
-  adapter's resolver when the tunnel's do not answer. A resolver the
+  resolvers stay, and yamabiko logs it). Windows asks the resolvers of every
+  network that it is in, for every name; while the tunnel is up its own resolver is
+  kept from asking by the adapters that the machine goes out by, unless `dns = []`.
+  Up to 314.03 it was not, and the network that the machine was in was
+  told each name. That network is asked still for what it alone can know: a name under `.lan`,
+  `.home.arpa`, `.local` and the like, and on Windows one that is under what this network says
+  is its own and does not exist by what the tunnel says. A resolver the
   application picks itself (a LAN address, or one in the ranges
   `route.domestic` keeps outside the tunnel) is reached directly. `tsubasa-tun` configures no DNS.
   The proxy resolves domains through the tunnel too, with Go's own

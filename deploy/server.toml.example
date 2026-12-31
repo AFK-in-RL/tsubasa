@@ -17,6 +17,7 @@ cc          = false
 # Whoever is not a client of yours finds the site that the clients' looks ask
 # for, once one has. This fixes the site, from the start on:
 # look-site   = "www.example.org:443"   # a real site that speaks HTTP/3
+# knock       = false                   # do not begin connections for clients whose network cuts theirs
 workers     = 2
 idle        = "2m"
 policy      = "auto"

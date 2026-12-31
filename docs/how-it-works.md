@@ -614,7 +614,9 @@ their time of the rate: the packet that goes next waits for it, up to as
 long again as for itself. And where what an end sends waits on its way for
 more than a quarter of a round trip, it acknowledges every 5 ms and no longer
 every eight packets: 1000 Mbit/s of packets are 10 of those, and some lines have
-no more than that to send by.
+no more than that to send by. Sixteen times in those 5 ms is the most in any case, however many
+packets come and are lost: one for each that is lost, and each eight, were 14 000 a second for a
+gigabit that loses one in twenty.
 
 Both matter to an end that downloads and uploads at once. With the
 acknowledgements of the one on top of all that the other sends, the way out
@@ -1216,7 +1218,11 @@ post-quantum keys **after one round trip**, as it has without the look.
 loss, which is also what it looks like: a client that is not answered in
 300 ms sends its flight again, then waits twice as long each time; a server
 that sees a flight again sends its answer again; each end takes the datagrams
-in any order. In tests at 20 % loss a handshake took 1.9 flights on average
+in any order. So where a session is waited for and the line may lose, it is asked for in four names at once, as a page has a
+browser ask several sites, and the one that is answered first has it; the others are answered as well, and nothing goes there.
+Over a line that is known to have lost nothing it is one, and with one name of your own it is, too. (Simulated, 60 ms there
+and back, 300 beginnings each. With 5 % lost each way one in ten took 360 ms, and takes 61; with 20 % half of them took that long and
+one in ten 960, and it is 61 for nine in ten.) In tests at 20 % loss a handshake took 1.9 flights on average
 and at most 6; at 40 %, 3.5 and at most 11. On a real path of 220 ms that was
 losing 1 to 14 % of datagrams, 200 of 200 handshakes completed, the median in
 227 ms (the plain handshake's was 223 ms) and the slowest in 1.1 s.
@@ -1334,6 +1340,7 @@ comes 0.6 s after the start of yamabiko:
 | behind a rest: the longest that a request took, 0.16 s else | 181 s | 0.6 to 1.0 s; 2.2 s over 200 ms |
 | and yamabiko is started again: the first answer | what is left of the three minutes | 0.6 s |
 
+<a id="when-every-connection-is-cut-after-a-few-packets"></a>
 **When every connection is cut after a few packets.** *Options: `renew-flows` in yamabiko, `-renew-flows` on the commands: on unless
 set to `false`.* Other networks let a connection to some addresses have a few tens of packets and then none
 ([what is known of it](https://github.com/net4people/bbs/issues/490)), until it has been silent for minutes. One from another
@@ -1351,7 +1358,8 @@ ended after about as many, the client goes by that:
   and longer.
 - Until then the first route goes by one connection after another. The server is told how many packets each has, so that neither
   end sends into one that is used up, and the next stands by, opened and answered, before that.
-- A further route finds out about the names there are, one after another, and carries nothing else meanwhile.
+- A further route finds out about the names there are, one after another, and carries nothing else. When one goes on, the first route
+  goes on by that very connection, and the further one is gone.
 - Where connections to another address of the server (`also=`) go on, or those under TCP headers (`transport = "faketcp-auto"`), all goes there; and
   of several exits of a lane one where they go on is taken before one where they do not.
 
@@ -1401,15 +1409,52 @@ what was asked waited for seconds, for as long as it ran.)
 How it is that soon: a connection that has carried little is known to be cut when a few packets that the server answers at once have no
 answer, in place of questions put one after another. When the first is cut after a few tens of packets the next go by that at once,
 while another route finds out whether it was an accident. On a new one nothing is measured before there is word that it is heard, for
-else the measuring spends what the answer needs. The farther the server, the more of them stand by.
+else the measuring spends what the answer needs; and if no word comes it is asked for. The farther the server, the more of them stand by.
 
 Such a network knows a connection by the port of yours that it comes from, and goes on counting where the last one from there was,
 whichever program had it, until it has been silent for three minutes. So yours are taken one after another, in an order that the
 password draws, and the next run begins where this one has got to: none comes again for eight minutes, unless more are needed than
 that gives. (Windows hands them out one after another by itself.)
 
-Nothing of this is done before a connection is cut, and nothing of it goes on the wire. With `renew-flows = false` none of it is done at
-all: a session whose connection is cut is made anew.
+The first one that is cut shows in nothing: an answer stops, as it may anywhere. So until one connection has come past 64 packets in
+a network, the acknowledgements that yamabiko sends ask the server for a word. No packet is there for that. When the word does not
+come it opens another connection beside the first, and goes on by whichever answers.
+
+**The server begins.** *Options: `knock` in yamabiko and in the servers' files, `-knock` on the commands: on unless set to `false`.*
+Some of those networks cut only what is begun at your end. So one more thing is tried as a name is, before the names: the client says
+which connection it is about to open, the server sends the first packet of it, and the client goes on from there. Your router throws
+that packet away, because it knows of no such connection; the network has seen it all the same. Then as many small packets go there at
+once as it takes to come past the limit, so that one round trip says whether it does. If so, all that is asked for goes on by that
+connection, and those after it are begun like that. One is kept through a pause of up to three minutes, where a browser's ends after half
+of one. If not, nothing was slower for it, and it is tried again after ten minutes.
+
+It needs a router that keeps the port a connection is opened from, as most at home do: the server does not know another. The server can
+do it by the ports that it lends too, on Linux with nftables 1.0 or later. Both ends have to be of 314.67 or later.
+
+Measured between network namespaces, with a network between that cuts what is begun at the client's end after 25 packets and no name that gets
+through; a page comes from right behind the server:
+
+| 60 ms there and back | 314.03 | now | nothing is cut |
+|---|---|---|---|
+| the first page of all, 200 kB | 3 to 30 s | 1.0 to 1.1 s | 0.43 s |
+| the next | 1.5 s | 0.43 s | 0.43 s |
+| a page of 60 kB after a pause of 45 s | 550 ms | 323 ms | 323 ms |
+| a download, Mbit/s | 1.1 | 338 | 338 |
+
+| 200 ms there and back | 314.03 | now | nothing is cut |
+|---|---|---|---|
+| the first page of all, 200 kB | 9.5 to 10.4 s | 3.5 to 3.8 s | 1.43 s |
+| the next | 2.6 to 5.0 s | 1.43 s | 1.43 s |
+| a page of 60 kB after a pause of 45 s | 1.8 to 2.0 s | 1.07 s | 1.07 s |
+| a download, Mbit/s | 0.9 | 73 | 73 |
+
+Where all connections are cut, whoever begins them, both do the same. From a line at home, by its router, to a server 200 ms away, by
+turns with such a rule in front of the server and without it, seven new sessions of each: 32 Mbit/s on average with it and 32 without; and
+0.4 with it and `knock = false`. In a network that really has it this has not been measured yet; that it lets such connections be was,
+with a script.
+
+But for the word that is asked for nothing of this is done before a connection is cut, and nothing of it goes on the wire. With
+`renew-flows = false` none of it is done at all: a session whose connection is cut is made anew.
 
 What the look does not do is listed under [Limitations](#limitations).
 
@@ -1488,21 +1533,29 @@ TSUBASA_PASSWORD=… tsubasa-tun -mode client -tun-addr 10.9.0.2/24 \
 ```
 
 **Several clients.** `-multi` serves many clients over the one TUN, routing each
-reply by its inner destination address. With one shared password that is only
+reply by its inner destination address. Two may come with the same one: by a
+configuration that was copied, or because each drew its own at random, and then two of
+ten devices have the same in one case out of five. The later goes by a free one at the
+server, which writes that into its packets, and its own into what comes for it: neither
+device notices, and both have all there is. But mostly who comes with an address that
+somebody has is that same device, begun again. So it has the address at once, and the
+session that had it is asked whether anybody is there. An answer says that there are
+two, and the address goes back, a round trip after it was taken. Up to 313.90 the two took
+the address from each other all the time, and with it the answers to DNS and other UDP.
+
+With one shared password that is only
 safe among clients that trust each other: the server cannot tell them apart, so
-a client that sends a single packet from another's inner address receives that
-client's replies from then on. `-peers FILE` closes this: the file gives each
+one that says it has another's address has that one's replies for a round trip, and for
+as long as the other sleeps. `-peers FILE` closes this: the file gives each
 client a password of its own and the inner addresses it may send from
 (`deploy/peers.toml.example`), the server learns from the handshake which client
 it is talking to, and it takes packets from a client only from its own
 addresses and from nobody else from them. Clients change nothing but their
 password. The shared password may then be left out, and only the listed clients
 are served; given as well, it keeps working for addresses nobody is bound to.
-Checked with real TUN devices in network namespaces: under a shared password
-the second client connected from the first one's address and the first one's
-connections timed out from then on; under `-peers` the attempt failed, the
-first client was undisturbed, and the server logged who had tried which
-address. Up to 64 clients. A datagram from an address the server has no
+Checked with real TUN devices in network namespaces: under `-peers` a second
+client's attempt at the first one's address failed, the first was undisturbed, and the server
+logged who had tried which address. Up to 64 clients. A datagram from an address the server has no
 session with has to be tried under every key -- about 0.7 us a key on a
 desktop core, 46 us for 64 keys; with `-obfs`, about 0.1 us a key -- and anyone
 can send those, so the time that goes into what turns out to be no client's is
@@ -1613,7 +1666,8 @@ A release older than the program is not taken, nor one that it could not speak w
 both ends would have to be at once.
 
 `POST /v1/update` does the whole of it, with the release on trial. The files that it takes
-the place of are put aside, in a folder beside the program (`NAME.before`). The new program
+the place of are put aside, in a folder beside the program (`NAME.before`; what cannot be removed from there later, for an
+old panel still runs out of it, waits in `NAME.was` for another start). The new program
 has said by then what it is, and that it would start with this configuration; it begins in
 the place of the old, and whoever asked reaches it and says that it stays, as with settings.
 If it ends before, or nobody has said so in a minute, the files come back and the one before
@@ -1705,11 +1759,25 @@ makes the bytes arrive whole, and it is the one that measures the path:
   at random keeps its share.
 - **Whoever has sent least lately goes first.** Of the streams with something
   to send, the next packet is the one's that has sent the fewest bytes, a
-  count halved for each round trip gone by. A page asked for beside downloads
+  count halved for each round trip gone by, or for as long as 64 kB take for each
+  of them, where that is longer. (By 5 Mbit/s and 40 ms a round trip is two packets
+  for each of eight downloads, and a page beside them was soon one of nine: 30 kB
+  took 520 ms, and take 110.) A page asked for beside downloads
   waits behind none of them; the downloads, which have all sent as much, go
   evenly; and nobody has to say which is which. (Counted without the halving, a
   connection that had brought 60 MB of pages waited 82 seconds for sixteen new
   downloads to come level with it.)
+- **What nobody waits for goes after all of that**, where the client says so of it (a
+  lane that [goes last](https://github.com/AFK-in-RL/yamabiko/blob/main/docs/routing.md#what-nobody-waits-for)). It has what the others leave, and one
+  packet in sixteen while they want all there is, all such streams together. It is the
+  sender that has to know it: for a download that is the server, which no router at home
+  can do in its place. With eight such downloads by a line of 130 Mbit/s that loses 8 %,
+  another has 70 Mbit/s in place of 10.
+- **Where the processor is what is short, a request does not wait for it either.** The end that sends goes on for a
+  thousand packets before it looks at what has come: the repairs that reports ask for are made for less when they are many. It stops
+  after 128 if somebody may wait for something, that is, if more than reports has come, or an answer has been written to
+  a stream that had nothing to send. (Beside a download that takes two cores all they have, 20 ms there and back,
+  half of the requests took 40 ms and take 27, and with a fifth lost 44 and 35.)
 - **What goes ahead of a download has stripes of its own.** In one with the
   download's packets, a page that lost one waited for the last of 256, and for as
   many repairs as all of them had lost: of 100 kB, over a path that loses a sixth in
@@ -1718,6 +1786,9 @@ makes the bytes arrive whole, and it is the one that measures the path:
   is made certain of at once. That costs about as much again, so it is for what
   somebody waits for: no more than a round trip's worth since the far end last said
   something on the stream, or less than a sixteenth of the path all the time. A
+  stream that has more to send yet is at the same answer still, however slowly it
+  goes: by a few megabits each of eight downloads was taken for something that
+  somebody waits for, and the line was full of their repairs. A
   stream that a site feeds slowly and without end goes with the download, and what
   it shares a stripe with is made sure of. (Between ends that both know stripes of
   datagrams, below, whose kind these are: the far end takes two open at a time on a
@@ -1744,7 +1815,10 @@ makes the bytes arrive whole, and it is the one that measures the path:
   than that keeps the shortest valid, so the path is emptied to measure it
   again only when such round trips stop coming. On a path that loses a share of its
   packets at random it sends that much more than its estimate, so that the
-  estimate arrives. Loss that rises with the rate is a limiter's, and is
+  estimate arrives, but no more than what arrived when that was measured allows
+  for: a limiter lets what it has saved up through at once, and by the rate of such
+  a burst nine packets in ten are lost from then on, which is nothing to make up
+  for. (By 5 Mbit/s 238 times as much was sent once.) Loss that rises with the rate is a limiter's, and is
   not made up for: a stream compares what becomes of what it sends below
   its rate, at it and above it, and where the extra does not arrive it
   comes down to what the path delivered, and tries above again less often
@@ -1792,8 +1866,23 @@ makes the bytes arrive whole, and it is the one that measures the path:
   it sent more is followed by one that goes twice as far above; after one
   that did not the sender goes as far below its rate, for as long as it takes
   to be rid of what the probe left in the queue.
-- A path it has used before is taken up again at the rate it had, also by a
-  client that comes back from another address of the same network.
+- **A path it has used before is taken up again at the rate it had**, by its first page and by
+  a download from the start. The server remembers for an hour, also for a
+  client that comes back from another address of the same network. And it tells the client what the
+  way there carries. The client keeps that, for each server and each network it was in,
+  the most of a day, and says it when it is there again: so a server that was started anew knows it too,
+  and one it has not been to since yesterday. What was true yesterday is
+  tried for a round trip, and what comes of that counts. (Simulated, the first answer of a session, as it was and as
+  it is where the line is known:
+
+  | | 100 kB | 1 MB |
+  |---|---|---|
+  | 1000 Mbit/s, 150 ms | 309 -> 173 ms | 752 -> 166 ms |
+  | 300 Mbit/s, 60 ms, 5 % lost | 175 -> 101 ms | 343 -> 115 ms |
+  | 80 Mbit/s of an evening, 70 ms, 16 % lost in spells | 370 -> 180 ms | 768 -> 313 ms |
+
+  Known for a fifth of what it carries, or for four times as much, the line does as well as unknown, to within
+  a few hundredths, and most of them better: once a queue grows the rate is the one that packets arrive at.)
 - **A stream's window follows its reader.** How far ahead of its reader a
   stream lets the far end send is four times what the reader takes in a
   round trip, a first flight at least and half the connection's window at
@@ -1854,11 +1943,26 @@ minute apart (1.0.0-rc.2 again). On two real paths with 1.0.0-rc.3, one flow
 each: 85 to 88 Mbit/s over a path of some 95 that lost nothing of its own,
 and 8.6 to 9.2 Mbit/s into hosts whose limiters pass some 9.
 
+**Who is asked for a name.** The resolvers that `dns` has, through the tunnel, or those at home for
+a name that goes direct; and where the system asks others besides, it is kept from that. Windows asks
+the resolvers of every network that it is in, all at once, and goes by the answer of the one whose
+adapter comes first: a tunnel's adapter can come first and the network that the machine is in is
+told each name all the same. While yamabiko's is up, Windows's own resolver, and no other
+program, may not ask by an adapter that the machine goes out by. It is the filtering platform of Windows that
+sees to that, for as long as yamabiko's process lives, and nothing of it is left when that ends in
+whatever way. Of what it may not ask it goes on waiting for an answer, twelve seconds, if it has heard
+from the tunnel that there is no such name; and not if it has heard that the name has nothing of the
+kind. So that is what yamabiko tells it. Forty names, one after the other: before this the network
+was asked for all forty, and now for none, and an answer takes as long as it did.
+
 **Names that only your own network can know.** One under a suffix that the internet is not to
 have, `.lan`, `.home.arpa`, `.local`, `.internal` and a few more, is asked of the resolver of the network that
 the machine is in, if no rule names it and that resolver has an address of a private network: one on the
 internet knows no more than another. What it says goes direct. Where `dns` is itself an address of a private network,
-such as one that a company has behind the exit, they are asked there.
+such as one that a company has behind the exit, they are asked there. What such a network says that its own names are
+under is not believed: it may say `google.com`. A name under that is asked for in the tunnel, and only one that does not
+exist there of the network, on Windows. A VPN beside yamabiko's tunnel, which takes nothing but its own networks, is not
+kept from anything, and is asked for whatever does not exist.
 
 **A name that is new costs no round trip of its own.** Before a program connects
 it asks a resolver for the name, and through a tunnel that is a round trip in which

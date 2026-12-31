@@ -16,6 +16,7 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/AFK-in-RL/tsubasa/crypto"
 	"github.com/AFK-in-RL/tsubasa/internal/cc"
 	rstream "github.com/AFK-in-RL/tsubasa/internal/stream"
 	"github.com/AFK-in-RL/tsubasa/link"
@@ -243,7 +244,11 @@ func (t *talk) config(first bool) rstream.Config {
 				s.link.ReportNow(path, again)
 			}
 		},
-		Reads312:     func() bool { return true }, // there is no older node
+		Reads312: func() bool { return true }, // there is no older node
+		Lasts: func() bool {
+			s := t.on.Load()
+			return s != nil && s.link.Has(crypto.CapLast)
+		},
 		Reserve:      x.reserve(t),
 		TailRepair:   !x.cfg.NoTailRepair,
 		StreamWindow: x.cfg.StreamWindow,

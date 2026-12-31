@@ -518,7 +518,7 @@ func (e *Estimator) OnAck(a Ack, now time.Time) Sample {
 			}
 			rs.out = least + sample.Queue
 			rs.queue = sample.Queue
-			r.crRTT(rs.out)
+			r.crReport(rs.out, a.Bytes, a.RecvAt)
 		}
 		si.told = true
 	}
