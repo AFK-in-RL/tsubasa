@@ -30,8 +30,8 @@ import (
 // The client's hello is one record, of two segments as TCP cuts it. The server's answer is its
 // ServerHello, a ChangeCipherSpec and records of the sizes its site sends, cut likewise; the
 // sealed reply is at the front of the first of those records that begins in the first 1400
-// bytes with room for it there, and runs to that record's end or to those bytes'. So a client
-// needs the first segment of the answer and no other. It then sends a ChangeCipherSpec and a
+// bytes with room for it there, and runs to that record's end or to those bytes'. A client
+// gathers that prefix by stream offset, however TCP cuts it. It then sends a ChangeCipherSpec and a
 // record of a Finished's size, and every segment after, either way, is one application-data
 // record holding one data packet.
 //
@@ -56,8 +56,16 @@ type SegClient struct {
 	hi     *crypto.HybridInitiator
 	ch     *ClientHello
 	x25519 []byte
-	hello  [][]byte // the hello in as many pieces as have to begin a segment, the same whenever they are sent
-	suite  uint16   // the server's, once its answer has come
+	hello  [][]byte  // the hello in as many pieces as have to begin a segment, the same whenever they are sent
+	suite  uint16    // the server's, once its answer has come
+	reply  *segReply // the bounded prefix of an answer that came in pieces
+}
+
+type segReply struct {
+	b     [TLSSegment]byte
+	have  [TLSSegment]bool
+	n     int // contiguous bytes from the start
+	tried int // prefix lengths already tried with these bytes
 }
 
 // StartTLSSegments makes the client's handshake o describes and returns it with
@@ -94,6 +102,46 @@ func (c *SegClient) Hello() [][]byte { return slices.Clone(c.hello) }
 // for any other, which is ignored: a later segment of the answer, a stray, a
 // forgery. An error is an answer that authenticated and says no.
 func (c *SegClient) Receive(seg []byte) (*crypto.Session, error) {
+	return c.receive(seg, -1)
+}
+
+// ReceiveAt takes bytes at a stream offset from the server's first byte. Only
+// the first TLSSegment bytes are kept; later certificate-shaped filler is not
+// needed. Duplicates, overlaps and reversed arrival order do not concatenate
+// bytes twice or consume more space. A changed overlap can be a retransmission
+// repairing corrupt input: it must authenticate just as a fresh prefix does.
+func (c *SegClient) ReceiveAt(at int, seg []byte) (*crypto.Session, error) {
+	if at < 0 || at >= TLSSegment || len(seg) == 0 {
+		return nil, nil
+	}
+	if c.reply == nil {
+		c.reply = new(segReply)
+	}
+	r := c.reply
+	for i, b := range seg[:min(len(seg), TLSSegment-at)] {
+		j := at + i
+		if r.have[j] && r.b[j] != b {
+			r.tried = 0
+		}
+		r.b[j], r.have[j] = b, true
+	}
+	for r.n < TLSSegment && r.have[r.n] {
+		r.n++
+	}
+	if r.n <= r.tried {
+		return nil, nil
+	}
+	after := r.tried
+	r.tried = r.n
+	return c.receive(r.b[:r.n], after)
+}
+
+// receive authenticates a prefix. With after >= 0 it also tries sealed replies
+// ending inside it: older servers end them at their MSS (or the minimum room
+// the reply needs), a boundary TCP splitting or coalescing need not preserve.
+// Each newly available end is tried once, and ML-KEM is only decapsulated after
+// the AEAD authenticates (HybridInitiator.Finish).
+func (c *SegClient) receive(seg []byte, after int) (*crypto.Session, error) {
 	seg = seg[:min(len(seg), TLSSegment)] // the next may have been joined to it
 	typ, body, rest, ok := cutRecord(seg)
 	if !ok || typ != recHandshake {
@@ -115,18 +163,25 @@ func (c *SegClient) Receive(seg []byte) (*crypto.Session, error) {
 		if rest[1] != 3 || size == 0 {
 			return nil, nil
 		}
+		bodyAt := len(seg) - len(rest) + recHeaderLen
 		body := rest[recHeaderLen:min(len(rest), recHeaderLen+size)]
 		rest = rest[recHeaderLen+len(body):]
 		if typ != recApplicationData || len(body) < tlsReplyMin {
 			continue
 		}
-		sess, err := c.hi.Finish(&crypto.HybridReply{X25519: ephS, KEMCipher: ct, Nonce: body[:echNonceLen], Sealed: body[echNonceLen:]})
-		if err == nil {
-			c.suite = sh.Suite
-			return sess, nil
+		least := len(body)
+		if after >= 0 {
+			least = max(tlsReplyMin, after-bodyAt+1)
 		}
-		if !errors.Is(err, crypto.ErrAuth) && !errors.Is(err, crypto.ErrShort) {
-			return nil, err // it authenticated, and says no
+		for end := len(body); end >= least; end-- {
+			sess, err := c.hi.Finish(&crypto.HybridReply{X25519: ephS, KEMCipher: ct, Nonce: body[:echNonceLen], Sealed: body[echNonceLen:end]})
+			if err == nil {
+				c.suite = sh.Suite
+				return sess, nil
+			}
+			if !errors.Is(err, crypto.ErrAuth) && !errors.Is(err, crypto.ErrShort) {
+				return nil, err // it authenticated, and says no
+			}
 		}
 	}
 	return nil, nil

@@ -577,8 +577,8 @@ func (s *Server) askSiteQUIC(ctx context.Context, addr, host string) (mimic.Site
 }
 
 // handshakeSegments makes a session over a client's wire of segments as a TLS
-// handshake: the hello in two segments, sent again when no answer has come, and
-// the first segment of the server's answer is all it needs. It returns the
+// handshake: the hello is sent again when no answer has come, and only the
+// authenticated prefix of the server's answer is needed, however it is cut. It returns the
 // session, upgraded, and how long it took from the first sending. path and
 // within are lookHandshake's. A further path's flow is one of who comes again: the
 // first has been answered, or is about to be.
@@ -591,7 +591,11 @@ func handshakeSegments(wc wireConn, cfg Config, path *crypto.PathJoin, within ti
 	if err != nil {
 		return nil, 0, err
 	}
-	sess, took, err := untilAnswered(wc, within, hello, func() ([][]byte, error) { return hs.Hello(), nil }, hs.Receive)
+	take := hs.Receive
+	if positioned, ok := wc.(interface{ At() int }); ok {
+		take = func(b []byte) (*crypto.Session, error) { return hs.ReceiveAt(positioned.At(), b) }
+	}
+	sess, took, err := untilAnswered(wc, within, hello, func() ([][]byte, error) { return hs.Hello(), nil }, take)
 	if err != nil {
 		return nil, 0, err
 	}
