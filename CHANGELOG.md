@@ -45,7 +45,7 @@ the release and that version both.
   reason it could not put out a machine that the key has signed for, and can now. It is that machine that has to be new,
   and it is best updated first. (Reported, with all that it took to find it, by mowind, issue 101.)
 - **What nobody waits for goes last, if yamabiko says so of it**: updates, backups, copies to a cloud
-  ([`goes:last`](docs/routing.md#what-nobody-waits-for)). The server sends all else before that, and it has what this leaves.
+  ([`goes:last`](https://github.com/AFK-in-RL/yamabiko/blob/main/docs/routing.md#what-nobody-waits-for)). The server sends all else before that, and it has what this leaves.
   With eight such downloads by a line of 130 Mbit/s another one has 70 Mbit/s in place of 10. There is nothing to set at the
   server.
 
@@ -60,7 +60,7 @@ the release and that version both.
   was taken for a short answer that somebody waits for, and each packet of a page for its last one, and both have several repairs
   for each packet. And what is dropped so was made up for as a line's own loss is, by sending more. By 5 Mbit/s a download of
   eight connections had 0.6, and a page beside it took 4.0 s: now it is 3.0 and 0.18. A small machine in front of a private line
-  is such a line in the evening. Several can be used at once ([how](docs/setups.md#small-machines-in-front-of-a-server)): with four
+  is such a line in the evening. Several can be used at once ([how](docs/server.md#small-machines-in-front-of-a-server)): with four
   the download has 16. For these two the server is to be new.
 - **A session begins at the speed that the line had.** The first page went as over any line, and a download had its speed to
   find. A server that was started again, or had not seen a client for an hour, did not know the line any more. Now the client
@@ -2497,9 +2497,6 @@ that a first user meets:
   applications fall back; on Windows a TCP connection learns of the refusal
   after about two seconds (the system's own retries), and a UDP application
   is not told at all and has to time out.
-- The handshake's cryptography is built from standard primitives and is
-  tested and specified, but has not been reviewed by anyone outside the
-  project.
 - A tunnel takes one round trip longer to open than the handshake alone would,
   for the exchange that follows it.
 

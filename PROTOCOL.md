@@ -1477,11 +1477,6 @@ have bit 2 the answers to what it sent itself.
 ## 11. What version 2 does not promise
 
 - Confidentiality of the fact that two hosts are talking, or of how much.
-- That the handshake's construction has been reviewed by cryptographers
-  outside the project. It has not. It is built only from the primitives named
-  above, as implemented in the Go standard library and `golang.org/x/crypto`,
-  and, for AES-256-GCM on x86 processors, in
-  `internal/vaes`, which has had no outside review either.
 - Forward secrecy of the password itself: someone who records a handshake can
   test guesses of the password against it offline. Argon2id makes each guess
   cost 64 MiB and three passes; a long random password is still the defence.
