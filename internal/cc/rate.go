@@ -1048,6 +1048,18 @@ func (b *Rate) rests() {
 	b.ran, b.known, b.knownIn = 0, b.bw.get(), b.bw.in
 }
 
+const maxWindow = math.MaxInt / 8 // room for cwnd = out + unheard and 2*cwnd without int overflow
+
+func clampBytes(v float64) int {
+	if !(v > 0) {
+		return 0
+	}
+	if v >= maxWindow {
+		return maxWindow
+	}
+	return int(v)
+}
+
 func (b *Rate) bdp() int { return b.bdpGain(1) }
 
 func (b *Rate) bdpGain(g float64) int {
@@ -1055,7 +1067,7 @@ func (b *Rate) bdpGain(g float64) int {
 	if bw == 0 || b.minRTT == 0 {
 		return b.initCwnd
 	}
-	return int(g * bw * b.minRTT.Seconds())
+	return clampBytes(g * bw * b.minRTT.Seconds())
 }
 
 // cwnd is how many bytes may be in flight: on the way out, and arrived with word of it still
@@ -1066,7 +1078,7 @@ func (b *Rate) cwnd() int { return b.out() + b.unheard() }
 // here, and waits on the way back behind what else goes there. (Counted as on the way out, a
 // download beside an upload on a line of 1000 and 50 Mbit/s had its window full of it, took
 // that for a queue of its own, and stopped every third of a second to let it out: 700 Mbit/s.)
-func (b *Rate) unheard() int { return int(b.bw.get() * b.back.Seconds() * b.lossFactor()) }
+func (b *Rate) unheard() int { return clampBytes(b.bw.get() * b.back.Seconds() * b.lossFactor()) }
 
 // out is how many bytes may be on the way out.
 func (b *Rate) out() int {
@@ -1077,12 +1089,12 @@ func (b *Rate) out() int {
 		// seen lately: minRTT may be what others kept waiting when it was
 		// last asked.
 		least, _ := b.least.min()
-		return max(minCwndPackets*b.mss, int(b.bw.get()*least.Seconds()*b.cwndGain*b.lossFactor()))
+		return max(minCwndPackets*b.mss, clampBytes(b.bw.get()*least.Seconds()*b.cwndGain*b.lossFactor()))
 	}
-	w := int(float64(b.bdpGain(b.cwndGain))*b.lossFactor()) + 3*b.mss
+	w := min(clampBytes(float64(b.bdpGain(b.cwndGain))*b.lossFactor())+3*b.mss, maxWindow)
 	if b.mode == bbrProbeBW && b.own > 0 && b.own < b.minRTT {
 		// What others have waiting is passed through once.
-		w = int(b.bw.get()*(b.minRTT+b.own).Seconds()*b.lossFactor()) + 3*b.mss
+		w = min(clampBytes(b.bw.get()*(b.minRTT+b.own).Seconds()*b.lossFactor())+3*b.mss, maxWindow)
 	}
 	if b.mode == bbrStartup && b.trip > b.minRTT {
 		// And what others have waiting, once: by the shortest round trip
@@ -1090,7 +1102,7 @@ func (b *Rate) out() int {
 		// the one before it, and the pipe was taken for full. (By all of the
 		// round trip as many times over as the rest, a start on a line that
 		// others share fed its own queue, and pushed them off it.)
-		w += b.bdpGain((b.trip - b.minRTT).Seconds() / b.minRTT.Seconds())
+		w = min(w+b.bdpGain((b.trip-b.minRTT).Seconds()/b.minRTT.Seconds()), maxWindow)
 	}
 	if b.bw.get() == 0 || (!b.pathSampled && w < b.initCwnd) {
 		// An estimate made only of application-limited samples says how
