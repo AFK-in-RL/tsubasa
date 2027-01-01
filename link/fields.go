@@ -579,15 +579,32 @@ func (l *Link) declared(tag byte, v []byte) []Event {
 		l.credited(v)
 	case frame.FieldLine:
 		if len(v) >= 10 {
+			const (
+				maxLineRate = 10e9 / 8 // 10 Gbit/s: upper bound on a peer's declared rate
+				maxLineLoss = 0.8      // matches internal/stream maxLoss; filters extreme peer loss hints
+			)
+			bw := float64(binary.BigEndian.Uint32(v)) * 1000 / 8
+			rtt := time.Duration(binary.BigEndian.Uint16(v[4:])) * time.Millisecond
+			if bw <= 0 || rtt <= 0 {
+				break
+			}
 			all := 0.0
 			if len(v) >= 14 {
-				all = float64(binary.BigEndian.Uint32(v[10:])) * 1000 / 8
+				all = min(float64(binary.BigEndian.Uint32(v[10:]))*1000/8, maxLineRate)
+			}
+			loss := float64(binary.BigEndian.Uint16(v[6:])) / 65535
+			if loss > maxLineLoss {
+				loss = 0
+			}
+			seen := float64(binary.BigEndian.Uint16(v[8:])) / 65535
+			if seen > maxLineLoss {
+				seen = 0
 			}
 			l.line.Store(&cc.Resume{
-				Bandwidth: float64(binary.BigEndian.Uint32(v)) * 1000 / 8,
-				MinRTT:    time.Duration(binary.BigEndian.Uint16(v[4:])) * time.Millisecond,
-				Loss:      float64(binary.BigEndian.Uint16(v[6:])) / 65535,
-				Seen:      float64(binary.BigEndian.Uint16(v[8:])) / 65535,
+				Bandwidth: min(bw, maxLineRate),
+				MinRTT:    rtt,
+				Loss:      loss,
+				Seen:      seen,
 				More:      true, // it is of another hour
 				All:       all,
 			})

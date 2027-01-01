@@ -139,7 +139,10 @@ func (b *Rate) crJudge() {
 	}
 	loss := cr.fate.lost / (cr.fate.lost + cr.fate.delivered)
 	usual := max(cr.hint.Loss, cr.hint.Seen)
-	if loss > usual+max(crExcessLoss, usual/2) || b.crQueued() {
+	// Allow half the remembered loss more (at least crExcessLoss), never more than
+	// half the expected delivery share (1-usual)/2, and always retreat past 1-crExcessLoss.
+	limit := min(usual+max(crExcessLoss, usual/2), (1+usual)/2, 1-crExcessLoss)
+	if loss > limit || b.crQueued() {
 		b.retreat(crRetreatShare * cr.fate.delivered / max(cr.until.Sub(cr.jumpedAt), b.minRTT).Seconds())
 		cr.outcome = "retreated"
 	} else {
