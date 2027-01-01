@@ -2530,6 +2530,10 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	var resets, finished []*Stream
 	var filling int
 	share := int(c.share.Load())
+	var floor uint64
+	if len(ss) > 0 {
+		floor = c.windowFloor()
+	}
 	at := mrand.IntN(max(len(ss), 1)) // of several that have sent as little none is to be the last each time
 	for range ss {
 		if at++; at >= len(ss) {
@@ -2571,8 +2575,8 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 		}
 		s.readerPace(now, rtt)
 		s.step = renew
-		if !s.finRecv && !s.resetRecv && !s.resetSent && !s.stopped && s.tellDue() {
-			s.recvMax, s.said = max(s.recvMax, s.recvLimit()), s.kept()
+		if !s.finRecv && !s.resetRecv && !s.resetSent && !s.stopped && s.tellDue(floor, true) {
+			s.recvMax, s.said = max(s.recvMax, s.recvLimit(floor)), s.kept()
 			c.ctrl = append(c.ctrl, ctrlFrame{typ: fMaxData, id: s.id, max: s.recvMax})
 		}
 		s.mu.Unlock()

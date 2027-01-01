@@ -194,7 +194,7 @@ func (s *Stream) Read(p []byte) (int, error) {
 	if !s.resetRecv && !s.resetSent { // a reset stream's was counted when it was reset
 		s.consumed += uint64(n)
 	}
-	if s.tellDue() {
+	if s.tellDue(0, false) {
 		s.c.signal() // time to let the peer send more
 	}
 	return n, nil
@@ -408,7 +408,7 @@ func (s *Stream) writeOffLocked() {
 // and 6 at times, of a window of 8 that is renewed by halves; the sender
 // stood idle a third of the time. They are bounded by the connection's
 // window, which counts everything.
-func (s *Stream) recvLimit() uint64 { return s.kept() + s.window() }
+func (s *Stream) recvLimit(floor uint64) uint64 { return s.kept() + s.window(floor, true) }
 
 // kept is how far the reader has kept up: what it has read, and what has
 // arrived ahead of a hole, which it cannot read yet. A reader the path keeps
@@ -425,12 +425,12 @@ func (s *Stream) kept() uint64 {
 }
 
 // tellDue says whether the peer is to be told again how far it may send.
-func (s *Stream) tellDue() bool {
+func (s *Stream) tellDue(floor uint64, haveFloor bool) bool {
 	kept := s.kept()
 	if kept >= s.said+s.step {
 		return true
 	}
-	w := s.window()
+	w := s.window(floor, haveFloor)
 	return kept+w >= s.recvMax+w/windowStep
 }
 
@@ -444,14 +444,19 @@ func (s *Stream) tellDue() bool {
 // It is never less than a first flight, so that a reader that begins again is sent to again, and
 // never more than half the connection's (streamTop). A stream is begun with a quarter, and what
 // was let through before the pace was known stands.
-func (s *Stream) window() uint64 {
+func (s *Stream) window(floor uint64, haveFloor bool) uint64 {
 	if s.tookAt.IsZero() {
 		return s.c.cfg.StreamWindow // no round trip of reading counted yet
 	}
+	if !haveFloor {
+		floor = s.c.windowFloor()
+	}
 	w := 4 * s.pace
 	w += w / (windowStep - 1)
-	return min(max(w, uint64(cc.FirstWindow*s.c.cfg.MaxPacket())), s.c.cfg.streamTop)
+	return min(max(w, floor), s.c.cfg.streamTop)
 }
+
+func (c *Conn) windowFloor() uint64 { return uint64(cc.FirstWindow * c.cfg.MaxPacket()) }
 
 // readerPace counts what the reader took in the round trip just over, if
 // one is over.
