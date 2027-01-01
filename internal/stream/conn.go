@@ -2522,6 +2522,7 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	for _, s := range c.ready {
 		s.more = true
 	}
+	clear(c.ready)
 	c.ready = c.ready[:0]
 	c.mu.Lock()
 	ss := c.all // others are put behind these meanwhile, and only reap takes any out
