@@ -123,6 +123,7 @@ func (c *Client) tend(ctx context.Context) {
 		var due <-chan time.Time
 		var paths <-chan struct{}
 		if l != nil {
+			paths = l.PathNews()
 			now := time.Now()
 			if l != on { // the session is told first what is asked of it
 				on, a.cfg, long = l, s.Config, false
@@ -154,7 +155,7 @@ func (c *Client) tend(ctx context.Context) {
 			if line := stand.news(l, now); line != "" {
 				c.cfg().logf("paths (* carries traffic): %s", line)
 			}
-			due, paths = l.Alarm(), l.PathNews()
+			due = l.Alarm()
 		}
 		select {
 		case <-ctx.Done():
