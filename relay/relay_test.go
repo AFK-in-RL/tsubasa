@@ -8,6 +8,7 @@ import (
 	"io"
 	"log"
 	"net"
+	"net/netip"
 	"sync"
 	"testing"
 	"time"
@@ -67,6 +68,28 @@ func TestKnockCutIsTriedAgain(t *testing.T) {
 		}
 		if rests != c.rests {
 			t.Errorf("cut %v after the first: not asked for during %v, want %v", c.after, rests, c.rests)
+		}
+	}
+}
+
+// A site that flows went on for and do not any more is given up once two sessions by it have fallen silent, each with all its paths. One
+// says nothing yet: the server may have died.
+func TestDeadSiteIsLeft(t *testing.T) {
+	cli, srv := testKnockLinkPair(t, bytes.Repeat([]byte{0x55}, 32))
+	cfg := Config{Sites: new(Sites), kind: "kind", to: netip.AddrPortFrom(netip.IPv6Loopback(), 443), choice: choice{site: siteNames[0], at: time.Now()}}
+	cfg.Sites.Know(SitesKnown{Far: map[string]Far{"kind": {Cuts: []int{18, 18}, At: cfg.at, On: map[string]time.Time{atPort(siteNames[0], 443): cfg.at}}}})
+	mw := newMultiWire(stated{st: &flowState{cfg: cfg}}, nil)
+	mw.paths[1].Store(mw.paths[0].Load())
+	for range 18 {
+		for path := range uint8(2) {
+			if _, err := cli.Decode(srv.KeepaliveOn(path)); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	for silent, want := range []int{1, 0} {
+		if leftCut(cli, mw); len(cfg.Sites.far("kind").On) != want {
+			t.Errorf("%d sessions silent: %d sites that flows go on for, want %d", silent+1, len(cfg.Sites.far("kind").On), want)
 		}
 	}
 }

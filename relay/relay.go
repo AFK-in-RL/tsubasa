@@ -4117,6 +4117,9 @@ func (c *Client) answerSilence(ctx context.Context, l *link.Link, next int) erro
 			}()
 		}
 	}
+	if take.idx == idx {
+		leftCut(l, tun)
+	}
 	c.install(*take)
 	return nil
 }

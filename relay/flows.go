@@ -503,6 +503,29 @@ func (c *Client) grant(l *link.Link, mw *multiWire, f *flowState) {
 	}
 }
 
+// leftCut takes that the flows by which a silent session went were cut, once another has its place: nobody asks any more whether they were
+// (AskCut), and the next session would ask for the same site. However many asked for one, that is said once: the server may have died.
+func leftCut(l *link.Link, tun wireConn) {
+	mw, _ := tun.(*multiWire)
+	if mw == nil || l.Gone() {
+		return
+	}
+	var said []string
+	for path := range uint8(crypto.MaxPaths) {
+		f := mw.stateOf(path)
+		if f == nil {
+			continue
+		}
+		cfg, n := f.config(), l.Carried(path)
+		at := atPort(cfg.site, cfg.to.Port())
+		if n < flowLeast || slices.Contains(said, at) || !slices.Contains(cfg.knows(anySite).on, cfg.site) {
+			continue
+		}
+		said = append(said, at)
+		cfg.Sites.cut(cfg.kind, cfg.site, cfg.to.Port(), n, cfg.at, l.ArrivedAt())
+	}
+}
+
 // wasCut takes that the flow before f was cut after n datagrams, 0 for nobody knows.
 func (c *Client) wasCut(l *link.Link, mw *multiWire, f *flowState, n int) {
 	f.mu.Lock()
