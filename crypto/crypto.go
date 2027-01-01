@@ -387,10 +387,9 @@ func newGCM(key []byte) (cipher.AEAD, error) {
 	return cipher.NewGCM(block)
 }
 
-func nonceFor(ctr uint64) []byte {
-	var n [nonceSize]byte
+func nonceFor(ctr uint64) (n [nonceSize]byte) {
 	binary.BigEndian.PutUint64(n[4:], ctr)
-	return n[:]
+	return n
 }
 
 // ---- Session (data plane) -------------------------------------------------
@@ -459,7 +458,7 @@ func numberBy(by, low uint64) uint64 { return by - (by-low)&(shortNumbers-1) }
 
 // keys is one phase's pair of AEADs.
 type keys struct {
-	send, recv cipher.AEAD
+	send, recv *vaes.GCM
 }
 
 // Session is an established, keyed channel. Seal and Open may be called from
@@ -590,7 +589,8 @@ func (s *Session) seal(dst []byte, path uint8, initial bool, frame []byte) (wire
 	}
 	// AAD = the cleartext header, so id+counter are authenticated: what a short one
 	// leaves out, by the nonce.
-	return k.send.Seal(out, nonceFor(ctr), frame, out[n:]), ctr
+	nonce := nonceFor(ctr)
+	return k.send.Seal(out, nonce[:], frame, out[n:]), ctr
 }
 
 // Sealed is the counter that the next packet for a path has.
@@ -671,7 +671,8 @@ func (s *Session) open(wire []byte, in bool) ([]byte, Packet, error) {
 	if in {
 		to = wire[head:head]
 	}
-	pt, err := k.recv.Open(to, nonceFor(ctr), wire[head:], wire[:head])
+	nonce := nonceFor(ctr)
+	pt, err := k.recv.Open(to, nonce[:], wire[head:], wire[:head])
 	if err != nil {
 		return nil, Packet{}, ErrAuth
 	}
