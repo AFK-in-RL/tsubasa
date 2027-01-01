@@ -120,7 +120,7 @@ func (s *Server) knockFor(ss *serverSession, asked []frame.Knock, addr *net.UDPA
 			if !kn.allow(time.Now()) {
 				continue
 			}
-			to := &net.UDPAddr{IP: addr.IP, Port: int(k.Port)}
+			to := &net.UDPAddr{IP: addr.IP, Port: int(k.Port), Zone: addr.Zone}
 			if err := s.sendKnock(k.Server, to, addr); err != nil {
 				s.cfg.logf("knock for %v from port %d: %v", to, k.Server, err)
 				if errors.Is(err, errKnockPort) {
