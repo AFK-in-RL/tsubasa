@@ -55,6 +55,22 @@ func startEcho(ctx context.Context, t testing.TB) *net.UDPAddr {
 	return c.LocalAddr().(*net.UDPAddr)
 }
 
+// One cut of a flow that the server began is no proof that this does not help: the next finds out at once, and those after it each
+// after as long as it has been so, up to knockAgain.
+func TestKnockCutIsTriedAgain(t *testing.T) {
+	s, start, off := new(Sites), time.Now().Add(-time.Hour), atPort(byServer, 443)
+	for _, c := range []struct{ after, rests time.Duration }{{0, 0}, {2 * time.Second, 2 * time.Second}, {5 * time.Second, 5 * time.Second}, {30 * time.Minute, knockAgain}} {
+		fell, rests := start.Add(c.after), time.Duration(0)
+		s.cut("kind", byServer, 443, 18, fell.Add(-time.Second), fell)
+		if at, is := s.far("kind").Off[off]; is {
+			rests = at.Add(knockAgain).Sub(fell)
+		}
+		if rests != c.rests {
+			t.Errorf("cut %v after the first: not asked for during %v, want %v", c.after, rests, c.rests)
+		}
+	}
+}
+
 func TestRelayEchoEndToEnd(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
