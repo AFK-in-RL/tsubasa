@@ -206,7 +206,7 @@ func (s *Sites) cut(kind, name string, port uint16, n int, begun, fell time.Time
 	_, on := f.On[at]
 	switch {
 	case name == "" || n >= flowGoesOn || past:
-	case !again && (early || on): // once it may be so with any: it is asked for again
+	case !again && (early || on || name == byServer): // once it may be so with any: it is asked for again
 		if s.odd == nil {
 			s.odd = make(map[string]time.Time)
 		}
@@ -216,9 +216,12 @@ func (s *Sites) cut(kind, name string, port uint16, n int, begun, fell time.Time
 		if f.Off == nil {
 			f.Off = make(map[string]time.Time)
 		}
-		if f.Off[at] = fell; early {
+		switch f.Off[at] = fell; {
+		case early:
 			f.Off[at] = fell.Add(fell.Sub(since) - siteCutFor) // and then after as long as it has been so
-		} else {
+		case name == byServer:
+			f.Off[at] = fell.Add(min(fell.Sub(since), knockAgain) - knockAgain) // as in untried
+		default:
 			delete(s.odd, kind+at)
 		}
 	}
