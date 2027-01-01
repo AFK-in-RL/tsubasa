@@ -62,6 +62,7 @@ type careful struct {
 	hint     Resume
 	until    time.Time // the unvalidated round trip ends
 	sent     float64   // bytes sent unvalidated
+	skipped  bool      // at least one unvalidated packet was excluded from sent
 	fate     phaseFate // what became of them
 	maxRTT   time.Duration
 	from     uint64        // what had arrived by the jump's first report,
@@ -106,16 +107,53 @@ func (b *Rate) crCheck(now time.Time, waiting int) {
 			cr.state, cr.outcome = crDone, "not used: any path is taken to carry as much"
 			return
 		}
-		b.jump(cr.hint, rtt)
+		b.jump(cr.hint, rtt, now)
 		cr.state, cr.until, cr.jumpedAt, cr.outcome = crUnvalidated, now.Add(b.minRTT), now, "jumped"
 	case crUnvalidated:
-		if cr.sent == 0 {
+		if cr.sent == 0 && !cr.skipped {
 			cr.until, cr.jumpedAt = now.Add(b.minRTT), now // what waits may not go yet: the round trip begins with what does
 		} else if !now.Before(cr.until) {
 			cr.state = crValidating
-			b.crJudge() // a short burst is all accounted for by now, and nothing else would judge it
+			b.crJudge() // a short burst may already be accounted for
+			b.crExpire(now)
 		}
+	case crValidating:
+		b.crExpire(now)
 	}
+}
+
+// crDrop removes bytes of unvalidated packets skipped from fate accounting
+// (such as probes past Longest) so validation does not wait for them.
+func (b *Rate) crDrop(bytes float64) {
+	cr := &b.cr
+	if cr.state != crUnvalidated && cr.state != crValidating {
+		return
+	}
+	cr.sent, cr.skipped = max(cr.sent-bytes, 0), true
+	b.crJudge()
+}
+
+// crExpire ends a validation that has waited well past its round trip for
+// uncounted packets (e.g. overwritten tags or a cleared send ring).
+func (b *Rate) crExpire(now time.Time) {
+	cr := &b.cr
+	if cr.state != crValidating && cr.state != crUnvalidated {
+		return
+	}
+	// The first event after a long rest may be an ACK, with no intervening Offer.
+	// Compare elapsed > 4*minRTT without multiplying a duration.
+	elapsed := now.Sub(cr.until)
+	if elapsed <= minRTTWindow || (elapsed-1)/4 < b.minRTT || cr.sent == 0 && !cr.skipped {
+		return
+	}
+	cr.state = crValidating
+	if done := cr.fate.lost + cr.fate.delivered; done > 0 {
+		cr.sent = done
+		b.crJudge()
+		return
+	}
+	b.retreat(0)
+	cr.state, cr.outcome = crDone, "retreated"
 }
 
 // sendPhase is the bucket a packet sent now is counted in.
@@ -134,6 +172,11 @@ func (b *Rate) crFate(delivered, lost float64) {
 
 func (b *Rate) crJudge() {
 	cr := &b.cr
+	if cr.state == crValidating && cr.skipped && cr.sent == 0 && cr.fate.lost+cr.fate.delivered == 0 {
+		b.retreat(0)
+		cr.state, cr.outcome = crDone, "retreated"
+		return
+	}
 	if cr.state != crValidating || cr.fate.lost+cr.fate.delivered < cr.sent-0.5 || cr.fate.lost+cr.fate.delivered == 0 {
 		return
 	}
@@ -168,8 +211,7 @@ func (b *Rate) crReport(out time.Duration, bytes uint64, at time.Duration) {
 	cr.maxRTT = max(cr.maxRTT, out)
 	if took := at - cr.fromAt; b.crQueued() && took > b.minRTT/4 {
 		if rate := float64(bytes-cr.from) / took.Seconds(); rate < b.bw.get()/fullGrowth {
-			b.bw = maxFilter{}
-			b.bw.update(b.bwRound, rate, 0)
+			b.crResetRate(rate)
 			b.filled, b.hold = true, false
 			cr.state, cr.outcome = crDone, "retreated"
 		}
@@ -182,17 +224,17 @@ func (b *Rate) crQueued() bool {
 
 // jump starts the controller near the remembered rate, its random loss
 // made up for, pacing at that rate (gain 1) for the unvalidated round trip.
-func (b *Rate) jump(r Resume, rtt time.Duration) {
+func (b *Rate) jump(r Resume, rtt time.Duration, now time.Time) {
 	b.bw.update(b.bwRound, crJumpShare*r.Bandwidth, 0)
-	if b.minRTT == 0 || rtt < b.minRTT {
-		b.minRTT = rtt
+	if b.minRTT == 0 {
+		b.minRTT, b.own, b.minAt = rtt, rtt, now
 	}
 	if r.Loss > 0 && b.fateRuns == 0 {
 		b.lossDown, b.fateRuns = r.Loss, 1
 		b.fate[0] = phaseFate{(1 - r.Loss) * 65536, r.Loss * 65536} // as if of 64 kB
 	}
 	b.mode, b.pacingGain, b.cwndGain = bbrStartup, 1, 2
-	b.hold = true
+	b.filled, b.hold = false, true
 }
 
 // resumeStartup goes on from a validated jump probing upward, as startup does.
@@ -202,12 +244,19 @@ func (b *Rate) resumeStartup(ceiling float64) {
 	b.ceiling = ceiling
 }
 
-// retreat drops what the jump assumed and starts over from rate.
-func (b *Rate) retreat(rate float64) {
+// crResetRate discards both the rejected estimate and the snapshot
+// that rests could otherwise restore on the next quiet ProbeBW round.
+func (b *Rate) crResetRate(rate float64) {
+	b.known, b.knownIn, b.ran = 0, 0, 0
 	b.bw = maxFilter{}
 	if rate > 0 {
 		b.bw.update(b.bwRound, rate, 0)
 	}
+}
+
+// retreat drops what the jump assumed and starts over from rate.
+func (b *Rate) retreat(rate float64) {
+	b.crResetRate(rate)
 	b.enterStartup()
 	b.fullBw, b.fullBwRounds, b.inflatedRound, b.filled, b.hold = 0, 0, 0, false, false
 	b.ceiling = 0

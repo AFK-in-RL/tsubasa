@@ -139,8 +139,8 @@ func (e *Estimator) Offer(waiting int, now time.Time) (limited bool) {
 		switch {
 		case held:
 			r.crCheck(now, r.initCwnd+1) // it held one back: more waits than the start allows
-		case r.cr.state == crUnvalidated:
-			r.crCheck(now, 0) // the unvalidated round trip ends when it ends
+		case r.cr.state == crUnvalidated || r.cr.state == crValidating:
+			r.crCheck(now, 0) // advance the round trip and any validation timeout
 		}
 		queued := e.queue > time.Duration(float64(r.minRTT)*(startupQueueRTT-1))+2*time.Millisecond
 		if held || queued || r.minRTT == 0 {

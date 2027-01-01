@@ -651,7 +651,7 @@ func (e *Estimator) span(a Ack) (own float64, tooLong uint64) {
 		from = to - ring
 	}
 	ls := e.lengths
-	base, known, bytes := a.Ctr-a.Number, uint64(0), 0
+	base, known, bytes, crSkipped := a.Ctr-a.Number, uint64(0), 0, 0.0
 	told := time.Duration(-1) // what was sent by then could have been in the last report
 	if si := e.sentAt(e.last.Ctr); si != nil && e.haveLast {
 		told = si.at + e.last.Hold + e.rttvar
@@ -665,6 +665,9 @@ func (e *Estimator) span(a Ack) (own float64, tooLong uint64) {
 		known, bytes = known+1, bytes+int(si.bytes)
 		if e.longest > 0 && int(si.bytes) > e.longest {
 			own, tooLong = own-1, tooLong+1
+			if g := e.tagOf(si.tag); g != nil && g.phase == crPhase {
+				crSkipped += float64(si.bytes)
+			}
 			continue
 		}
 		k := kind{phase: phaseUncounted}
@@ -707,6 +710,9 @@ func (e *Estimator) span(a Ack) (own float64, tooLong uint64) {
 		if k.phase == crPhase {
 			r.crFate(in, k.bytes-in)
 		}
+	}
+	if crSkipped > 0 {
+		r.crDrop(crSkipped)
 	}
 	return own, tooLong
 }

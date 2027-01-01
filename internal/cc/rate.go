@@ -444,7 +444,8 @@ func (b *Rate) onAck(now time.Time, delivered uint64, rs rateSample, inflight in
 			}
 		}
 	}
-	if b.mode != bbrProbeRTT && b.minRTT > 0 && !now.Before(b.still) && (now.Sub(b.minAt) > minRTTWindow || !rs.appLimited && b.held(b.trip)) {
+	b.crExpire(now)
+	if b.mode != bbrProbeRTT && !b.hold && b.minRTT > 0 && !now.Before(b.still) && (now.Sub(b.minAt) > minRTTWindow || !rs.appLimited && b.held(b.trip)) {
 		b.ask(0.5)
 	}
 }
