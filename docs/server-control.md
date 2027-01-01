@@ -69,7 +69,7 @@ What a client sends packet by packet is counted under `users` only.
 | `GET /v1/settings` | every setting with its value, its default and what it means |
 | `POST /v1/settings` | changes some: `{"transport": "auto", "max-rate": null}`; `null` takes a setting out. Passwords, and what the command line gives, cannot be changed |
 | `POST /v1/settings/keep` | keeps what is on trial |
-| `GET /v1/update` | the newest release, and whether it is newer: `{"release": "314.67", "newer": false}` |
+| `GET /v1/update` | the newest release, and whether it is newer: `{"release": "314.72", "newer": false}` |
 | `POST /v1/update` | becomes that release. `{"release": ""}` says that it is that already |
 | `POST /v1/restart` | starts anew in place, if the settings are right |
 | `GET /v1/logs?after=N` | `{"last": M, "lines": [{"n": 1, "text": "…"}]}`. With `&wait=1` it answers once there is a new line |

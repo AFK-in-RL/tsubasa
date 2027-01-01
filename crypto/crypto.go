@@ -245,6 +245,7 @@ const (
 	fieldSpare     = 6 // Resp of a hybrid handshake only, to who announces CapElsewhere: the ports the server has to spare, 2 bytes each
 	fieldLongPiece = 7 // as fieldPiece, but for the piece itself: longer than a field can be, it ends the plaintext
 	fieldPiece     = 5 // of a value cut in n (1), which (1), and the piece: of the ML-KEM key in an init, of the ciphertext in a response (pieces.go)
+	fieldOther     = 8 // Init, behind fieldPath, and empty: the path goes another way by this flow (PathJoin.Other)
 )
 
 // VersionError is a handshake that authenticated and found no protocol version

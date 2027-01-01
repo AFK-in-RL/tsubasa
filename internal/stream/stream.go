@@ -37,8 +37,8 @@ type Stream struct {
 	sendQ       byteQueue
 	sendNext    uint64
 	lately      uint64 // bytes sent, halved for each round trip since: the sending loop's own (Conn.ready)
-	answer      uint64 // bytes sent since the far end last said something on it, less what a sixteenth of the path takes while it has no more (Conn.waited)
-	more        bool   // it had more to send than went in the last turn
+	answer      uint64 // bytes sent since the far end last said something on it, less a sixteenth of the path's worth for each round trip in which it ran dry (Conn.waited)
+	more, dry   bool   // it had more to send than went in the last turn; it had not in one of this round trip
 	unacked     uint64
 	writeClosed bool
 	finSent     bool

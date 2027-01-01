@@ -97,6 +97,9 @@ type Rate struct {
 	lastRound  float64   // bytes per second the round that ended last delivered
 	prevRound  float64   // and the one before it
 	lossRounds int
+	// The estimate when there was last next to nothing to send, and the share that arrived then; and the rounds since (rests).
+	known, knownIn float64
+	ran            int
 	// What came in the last rounds without a pause, about a cycle of them, in bytes, and how long they took; and that by the second, of
 	// a path that had been known for more (asKnown), until two rounds running bring more. 0: it does not.
 	came, took, gives float64
@@ -317,6 +320,9 @@ func (b *Rate) onAck(now time.Time, delivered uint64, rs rateSample, inflight in
 			b.sentFrom, b.sentFor = b.roundAt, now.Sub(b.roundAt)
 		}
 		b.seen, b.mixed = [3]bool{}, false
+		if b.ran++; rs.appLimited && (f.delivered+f.lost)*b.bw.in < b.bw.get()*now.Sub(b.roundAt).Seconds()/2 {
+			b.rests()
+		}
 		b.roundFate, b.roundAt = phaseFate{}, now
 		b.overrun()
 	}
@@ -1029,6 +1035,17 @@ func (b *Rate) giveWay(now time.Time) {
 		b.bw.scale(1 / (1 + 3*g.Seconds()/b.sentFor.Seconds()))
 		b.cutAt = now
 	}
+}
+
+// rests is for the end of a round that had less than half to send of what the path takes. What others on the line took from the estimate
+// meanwhile is given back, where it was soon over and nothing was dropped for it: to have that again a sender has to look for more, and
+// needs some cycles for it. (Beside a download by another server each page was sent more slowly than the one before, until it went at a
+// quarter of the line: by 20 Mbit/s one in ten of 100 kB took 187 ms, and takes 133.)
+func (b *Rate) rests() {
+	if b.known > b.bw.get() && b.ran <= 2*cycleRounds && b.mode == bbrProbeBW && b.gives == 0 && !b.congested {
+		b.bw.reset(b.bwRound, b.known, b.knownIn)
+	}
+	b.ran, b.known, b.knownIn = 0, b.bw.get(), b.bw.in
 }
 
 func (b *Rate) bdp() int { return b.bdpGain(1) }

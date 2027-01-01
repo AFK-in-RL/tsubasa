@@ -82,8 +82,9 @@ type SitesKnown struct {
 	// Thirds is, by the address of a server that reads a handshake in thirds (crypto.CapThirds), the one
 	// that this machine sent from when datagrams as long as those last passed both ways.
 	Thirds map[string]string `json:"thirds,omitempty"`
-	Far    map[string]Far    `json:"far,omitempty"`  // how far flows get, by what kind they are (Config.kindTo)
-	Turn   int64             `json:"turn,omitempty"` // how far that ring may have been gone round, where that is ahead of the clock
+	Far    map[string]Far    `json:"far,omitempty"`   // how far flows get, by what kind they are (Config.kindTo)
+	Turn   int64             `json:"turn,omitempty"`  // how far the ring of ports may have been gone round, where that is ahead of the clock,
+	Order  uint64            `json:"order,omitempty"` // and what draws this machine's order of them, with the password
 	// Lines is what servers sent at to this machine, by lineName.
 	Lines map[string]Line `json:"lines,omitempty"`
 }
@@ -110,7 +111,7 @@ func (k SitesKnown) clone() SitesKnown {
 	for kind, f := range k.Far {
 		far[kind] = f.clone()
 	}
-	return SitesKnown{Cut: maps.Clone(k.Cut), Ports: maps.Clone(k.Ports), Thirds: maps.Clone(k.Thirds), Far: far, Turn: k.Turn, Lines: maps.Clone(k.Lines)}
+	return SitesKnown{Cut: maps.Clone(k.Cut), Ports: maps.Clone(k.Ports), Thirds: maps.Clone(k.Thirds), Far: far, Turn: k.Turn, Order: k.Order, Lines: maps.Clone(k.Lines)}
 }
 
 func (f Far) clone() Far {

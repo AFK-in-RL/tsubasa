@@ -251,6 +251,15 @@ Downloads in Mbit/s on a line of 2000 with 40 ms, one link of which takes 1450 b
 | lies further on, and routers say so | 4 to 90 as TCP | over 2000 |
 | drops what is too long without a word | 4 to 15 | 1600 in the first two seconds, then over 2000 |
 
+**A look under TCP headers**, the first answer of all on a line of 40 ms, one link of which takes 1300 bytes
+(314.72). With links of 1500 it takes 0.3 s.
+
+| the link | before | now |
+|---|---|---|
+| is the device's own or the server's, or routers lower what the two ends say | never | **0.3 s** |
+| lies further on, and routers say so | after 5.5 s, or never | **0.5 s** |
+| drops what is too long without a word | never | **0.9 s** |
+
 ## The server
 
 **Processor.** Seconds of one core to send 1 GB, at each kind of loss: the table is in

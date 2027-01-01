@@ -152,7 +152,8 @@ func (f *lookFlow) begin(ask bool) error {
 	}
 	f.stays.Store(f.cfg.site == byServer)
 	f.cfg.shun = ""
-	hello, flight, err := f.cfg.hello(&crypto.PathJoin{SID: f.link.ID(), Path: f.path, Back: true}, true)
+	hello, flight, err := f.cfg.hello(&crypto.PathJoin{SID: f.link.ID(), Path: f.path, Back: true, Other: f.cfg.other}, true)
+	f.cfg.other = false
 	if err == nil {
 		c.hello, c.s = hello, hello.Shaper()
 		if f.link.Has(crypto.Cap312) {

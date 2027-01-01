@@ -119,6 +119,7 @@ say by the padding. A field of a type an end does not know is skipped.
 | 5 | piece | `n u8 \| which u8 \| piece`: of the initiator's post-quantum key in an init, of the ciphertext in a response (3.7) |
 | 6 | spare | in the response to an init under a look that announces bit 22: `n × port u16`, ports that the responder has to spare (8.8). Left out where there is no room for it |
 | 7 | long piece | `n u8 \| which u8`: as 5, of a piece that is longer than a field can be. The piece is the last bytes of the plaintext, behind the zeroes that end the fields, of which there is one at least (3.7) |
+| 8 | another way | nothing, in an init with the field `path`, behind it: the flow goes another way than the path did, and is measured anew (8.7) |
 
 The responder chooses the highest version both speak. A capability is in use
 on a session when both ends announced it.
@@ -631,7 +632,8 @@ sending. The two ends need not use the same paths.
 once in each direction, 0 for no limit. A server that declared several
 ports keeps to it in what it sends: with a limit, a path takes another's
 place only when it is clearly better, and the client can tell the paths that
-neither end uses, and give those other sockets.
+neither end uses, and give those other sockets. Where all in use lose more than
+they did it may give one of these another too.
 
 A server that listens under TCP headers (section 9) as well as over UDP takes a
 path on either: it knows the wire a path came on. The path under TCP headers
@@ -1163,7 +1165,10 @@ the initiator makes a new one and sends again what was on its way. A responder
 keeps a session at rest for as long as it has room, a day at the most.
 
 A path that goes on so from another port of the same address keeps what was
-measured of it. From another address it begins at the rate it had, carefully. An
+measured of it, unless the init has the field `another way`: then the initiator
+has let the last flow go for what it lost, and the responder forgets what it
+measured of the path as it answers. From another address it begins at the rate it
+had, carefully. An
 initiator that leaves a flow for another with something open, or goes on from
 another network, does it in the same way, whether it announces bit 12 or not; the
 responder has to. So does one that announces bit 28 under TCP headers (9), where a flow
@@ -1217,7 +1222,9 @@ the connection carries: an init under one of their passwords, or a packet of a
 session they have. A connection that begins with anything else they give to the
 site (8.5), all that it carried with it, whatever it asks there. An answer that is
 sent again before a packet of a session has come by the connection has the sequence
-numbers it had, and so has a hello of the look.
+numbers it had, and so has a hello of the look. Both go in shorter segments then as
+well: the answer in those of 1400 and of 1220 bytes, the hello from the second time on
+in those of 1220.
 
 **The look** is here a browser's TLS 1.3 handshake over TCP, in QUIC's place:
 
@@ -1233,10 +1240,13 @@ numbers it had, and so has a hello of the look.
   4400 bytes. `nonce || sealed` stands at the front of the first application-data
   record of which the first 1400 bytes of all that have 56 or more, and runs to
   that record's end or to the end of those bytes, whichever comes first; what else
-  the records hold is random. So an initiator needs the first segment and no other.
-  All of it is cut into segments as the hello is. But to an initiator that does not
-  announce capability bit 20, and where a segment holds less than 1400 bytes, the
-  first 1400, or as many as it holds, go in one by themselves.
+  the records hold is random. All of it is cut into segments as the hello is. But to
+  an initiator that does not announce capability bit 20, the first 1400 go by
+  themselves; and where a segment holds less than those it is the first as many as
+  one holds, though never fewer than it takes for the 56, which is 1282, or 1288 with
+  a ticket: `sealed` then runs to their end, and what is behind them begins a segment.
+  The initiator puts the answer together by the sequence numbers, and tries it
+  wherever a segment ends. One up to 314.67 reads the first segment alone.
 - The initiator acknowledges what has come of that and sends one more segment, a
   ChangeCipherSpec record and one of application data as long as a Finished, which
   the responder does not need.

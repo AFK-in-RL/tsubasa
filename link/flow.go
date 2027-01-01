@@ -199,10 +199,10 @@ func (l *Link) credited(v []byte) {
 func (l *Link) Mark(path uint8, n int, through bool) {
 	f := &l.paths[path].flow
 	f.mu.Lock()
+	defer f.mu.Unlock()
+	l.flowsDue.And(^(uint32(1) << path)) // ahead of the mark: who comes to that at once rings the doorbell, and this would have taken it back
 	f.mark, f.through = n, through
 	f.marked.Store(n > 0)
-	f.mu.Unlock()
-	l.flowsDue.And(^(uint32(1) << path))
 }
 
 // watermark looks whether the path's flow has come to its mark.
@@ -218,10 +218,10 @@ func (l *Link) watermark(path uint8) {
 	if due {
 		f.mark = 0
 		f.marked.Store(false)
+		l.flowsDue.Or(1 << path)
 	}
 	f.mu.Unlock()
 	if due {
-		l.flowsDue.Or(1 << path)
 		l.ps.news.Tell()
 	}
 }

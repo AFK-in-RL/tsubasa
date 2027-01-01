@@ -95,8 +95,7 @@ If it does not say so, in this order:
    Put in sites that load at full speed for you. With several, yamabiko finds one that works. In one such
    network a name helped at UDP ports 443 and 8443 and at no other, so go to these two (in the panel: *Wire*,
    *Server ports*). The server stays as it is, if its provider lets both in; where it does not manage its own
-   firewall, let it listen there: `listen = ":443,8443"`. (Links are then printed with the port:
-   `-link ADDRESS:443`.)
+   firewall, let it listen there: `listen = ":443,8443"`.
 
    Tell nobody which name works: once it is on a public list it does not work for long. yamabiko's log does
    not name those you gave. The server's log does, so take them out before you show it.

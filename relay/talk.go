@@ -598,6 +598,6 @@ func (x *Mesh) reserve(t *talk) func(int) time.Time {
 			_, over := on.link.StreamOverhead()
 			n += over
 		}
-		return s.rateLine.take(n, s.cfg.MaxRate)
+		return s.cfg.Uplink.take(n, s.cfg.MaxRate)
 	}
 }

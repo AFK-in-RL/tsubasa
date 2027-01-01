@@ -30,14 +30,17 @@ import (
 // The client's hello is one record, of two segments as TCP cuts it. The server's answer is its
 // ServerHello, a ChangeCipherSpec and records of the sizes its site sends, cut likewise; the
 // sealed reply is at the front of the first of those records that begins in the first 1400
-// bytes with room for it there, and runs to that record's end or to those bytes'. A client
-// gathers that prefix by stream offset, however TCP cuts it. It then sends a ChangeCipherSpec and a
+// bytes with room for it there, and runs to that record's end or to those bytes'. Where a segment
+// holds less than them it ends with the first, or with the 1282 or 1288 bytes that it takes at the
+// least, and what is behind it begins a segment. A client then sends a ChangeCipherSpec and a
 // record of a Finished's size, and every segment after, either way, is one application-data
 // record holding one data packet.
 //
-// What carries the two cuts them, as a system's TCP does (faketcp.Conn.Say, Listener.Say). Up to
-// 312.25 an end cut them itself, and has to be sent what it reads: a hello in two segments, the
-// first of 1400 bytes, and an answer whose first goes by itself.
+// What carries the two cuts them, as a system's TCP does (faketcp.Conn.Say, Listener.Say), and
+// each end puts together what it reads by how much came ahead of it. Up to 314.67 a client read
+// the first segment of an answer alone. Up to 312.25 an end cut them itself, and has to be sent
+// what it reads: a hello in two segments, the first of 1400 bytes, and an answer whose first goes
+// by itself.
 //
 // Nothing of a session goes again with the sequence number it had, but these two do: the hello
 // when it is not answered, and the answer when the hello comes again. What is not a hello of ours
@@ -57,15 +60,9 @@ type SegClient struct {
 	ch     *ClientHello
 	x25519 []byte
 	hello  [][]byte  // the hello in as many pieces as have to begin a segment, the same whenever they are sent
+	answer []byte    // what has come of the answer, as far as it is there without a gap
+	later  []segPart // and behind one
 	suite  uint16    // the server's, once its answer has come
-	reply  *segReply // the bounded prefix of an answer that came in pieces
-}
-
-type segReply struct {
-	b     [TLSSegment]byte
-	have  [TLSSegment]bool
-	n     int // contiguous bytes from the start
-	tried int // prefix lengths already tried with these bytes
 }
 
 // StartTLSSegments makes the client's handshake o describes and returns it with
@@ -97,53 +94,45 @@ func StartTLSSegments(tmpl *Template, o Opening) (*SegClient, [][]byte, error) {
 // Hello is the hello: to send first, and again when no answer has come.
 func (c *SegClient) Hello() [][]byte { return slices.Clone(c.hello) }
 
-// Receive takes one segment from the server. It returns the session when the
-// segment is the first of an answer whose reply authenticates; nil and no error
-// for any other, which is ignored: a later segment of the answer, a stray, a
-// forgery. An error is an answer that authenticated and says no.
-func (c *SegClient) Receive(seg []byte) (*crypto.Session, error) {
-	return c.receive(seg, -1)
-}
+// ErrGap is an answer of which something is missing ahead of what has come.
+var ErrGap = errors.New("mimic: a part of the answer is missing")
 
-// ReceiveAt takes bytes at a stream offset from the server's first byte. Only
-// the first TLSSegment bytes are kept; later certificate-shaped filler is not
-// needed. Duplicates, overlaps and reversed arrival order do not concatenate
-// bytes twice or consume more space. A changed overlap can be a retransmission
-// repairing corrupt input: it must authenticate just as a fresh prefix does.
-func (c *SegClient) ReceiveAt(at int, seg []byte) (*crypto.Session, error) {
-	if at < 0 || at >= TLSSegment || len(seg) == 0 {
-		return nil, nil
+// Receive takes a segment from the server, which has said at bytes ahead of it. It returns the
+// session once the answer is there as far as its reply, however it was cut; nil and no error
+// before that, and for what is no answer, a stray or a forgery; ErrGap where a part of it is
+// missing. Any other error is an answer that authenticated and says no.
+func (c *SegClient) Receive(at int, seg []byte) (*crypto.Session, error) {
+	if at >= TLSSegment {
+		return nil, ErrGap
 	}
-	if c.reply == nil {
-		c.reply = new(segReply)
+	if at == 0 && !bytes.HasPrefix(c.answer, seg) {
+		c.answer = nil // more of the beginning than was there, or another
 	}
-	r := c.reply
-	for i, b := range seg[:min(len(seg), TLSSegment-at)] {
-		j := at + i
-		if r.have[j] && r.b[j] != b {
-			r.tried = 0
+	c.later = append(c.later, segPart{at, bytes.Clone(seg)})
+	for {
+		next := slices.IndexFunc(c.later, func(p segPart) bool { return p.at <= len(c.answer) })
+		if next < 0 {
+			break
 		}
-		r.b[j], r.have[j] = b, true
+		p := c.later[next]
+		c.later = slices.Delete(c.later, next, next+1)
+		if have := len(c.answer) - p.at; have < len(p.b) {
+			c.answer = append(c.answer, p.b[have:]...)
+			if sess, err := c.open(c.answer[:min(len(c.answer), TLSSegment)]); sess != nil || err != nil { // the reply ends where a segment does
+				return sess, err
+			}
+		}
 	}
-	for r.n < TLSSegment && r.have[r.n] {
-		r.n++
-	}
-	if r.n <= r.tried {
+	if len(c.later) == 0 {
 		return nil, nil
 	}
-	after := r.tried
-	r.tried = r.n
-	return c.receive(r.b[:r.n], after)
+	c.later = c.later[max(0, len(c.later)-segOthers):]
+	return nil, ErrGap
 }
 
-// receive authenticates a prefix. With after >= 0 it also tries sealed replies
-// ending inside it: older servers end them at their MSS (or the minimum room
-// the reply needs), a boundary TCP splitting or coalescing need not preserve.
-// Each newly available end is tried once, and ML-KEM is only decapsulated after
-// the AEAD authenticates (HybridInitiator.Finish).
-func (c *SegClient) receive(seg []byte, after int) (*crypto.Session, error) {
-	seg = seg[:min(len(seg), TLSSegment)] // the next may have been joined to it
-	typ, body, rest, ok := cutRecord(seg)
+// open is the session of an answer that is there so far, nil where its reply is not.
+func (c *SegClient) open(answer []byte) (*crypto.Session, error) {
+	typ, body, rest, ok := cutRecord(answer)
 	if !ok || typ != recHandshake {
 		return nil, nil
 	}
@@ -156,32 +145,25 @@ func (c *SegClient) receive(seg []byte, after int) (*crypto.Session, error) {
 		return nil, nil
 	}
 	ct, ephS := ks.Key[:crypto.HybridKEMCipherSize], ks.Key[crypto.HybridKEMCipherSize:]
-	// The records after the ServerHello, as far as the segment goes: the reply
+	// The records after the ServerHello, as far as they are there: the reply
 	// is at the front of the first that has room for it here.
 	for len(rest) > recHeaderLen {
 		typ, size := rest[0], int(rest[3])<<8|int(rest[4])
 		if rest[1] != 3 || size == 0 {
 			return nil, nil
 		}
-		bodyAt := len(seg) - len(rest) + recHeaderLen
 		body := rest[recHeaderLen:min(len(rest), recHeaderLen+size)]
 		rest = rest[recHeaderLen+len(body):]
 		if typ != recApplicationData || len(body) < tlsReplyMin {
 			continue
 		}
-		least := len(body)
-		if after >= 0 {
-			least = max(tlsReplyMin, after-bodyAt+1)
+		sess, err := c.hi.Finish(&crypto.HybridReply{X25519: ephS, KEMCipher: ct, Nonce: body[:echNonceLen], Sealed: body[echNonceLen:]})
+		if err == nil {
+			c.suite = sh.Suite
+			return sess, nil
 		}
-		for end := len(body); end >= least; end-- {
-			sess, err := c.hi.Finish(&crypto.HybridReply{X25519: ephS, KEMCipher: ct, Nonce: body[:echNonceLen], Sealed: body[echNonceLen:end]})
-			if err == nil {
-				c.suite = sh.Suite
-				return sess, nil
-			}
-			if !errors.Is(err, crypto.ErrAuth) && !errors.Is(err, crypto.ErrShort) {
-				return nil, err // it authenticated, and says no
-			}
+		if !errors.Is(err, crypto.ErrAuth) && !errors.Is(err, crypto.ErrShort) {
+			return nil, err // it authenticated, and says no
 		}
 	}
 	return nil, nil

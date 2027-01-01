@@ -2559,10 +2559,10 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 			s.wakeWriter(share)
 		}
 		s.lately >>= trips
-		if !s.more { // what had more to send than went in the last turn is at the same answer still
+		if s.dry, s.more = s.dry || !s.more, false; trips > 0 && s.dry { // what had more to send all the while is at the same answer still
 			s.answer -= min(s.answer, uint64(trips)*carried/16)
+			s.dry = false
 		}
-		s.more = false
 		c.busiest = max(c.busiest, s.lately)
 		if s.hasSendable(c.creditLeft()) {
 			if c.ready = append(c.ready, s); s.last {

@@ -13,6 +13,51 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 314.72 — 2027-01-01
+
+It works with any 310, 312, 313 or 314 at the other end.
+
+- **A client that is given one port of its server alone, `-server-ports 443`, no longer ends by itself.** Under the QUIC
+  look it did, since 313.91, when a session fell silent: in a network that cuts connections nearly at every start, and else when
+  the line was gone for a moment. Two ports, or none given, had nothing of it. (Found by derpcrawler, on X.)
+- **Two machines behind one address no longer get in each other's way where a network cuts connections.** Such a network counts by the port
+  that a connection comes from, and remembers it for minutes. With the same password both went through their ports in the same order, and what one
+  had just used up the other came to next. After one had used some thousand the first answer took 2 s at the other, and
+  takes 0.2; and it no longer concludes that nothing helps there. (Found by derpcrawler.)
+- **A session goes on at its speed where the network holds down each connection that has brought much.** With several
+  ports at the server a session uses up to four connections, or ten with `paths = 4`. There are networks that let each bring some
+  hundred megabytes, and next to nothing after. When all had come to that, none was exchanged any more, and the session stayed
+  at a few kilobytes a second until it was made again. Now the client begins another when all of them lose more than they did, in
+  the place of the worst; and if that brings most of what comes, it exchanges the others too. Where each is held to 40 kB/s after
+  140 MB, by 100 Mbit/s and 190 ms, there were 2 Mbit/s left after two minutes, and there are 75 now. (Reported by zmm-wang,
+  issue 103.)
+- **A connection begun in the place of a worse one is measured by what it loses itself.** In a look the server went on with what
+  the one before had lost, and was slow to take it up. For that both ends are to be new.
+- **A look under TCP headers gets through where packets have to be short.** Where the ends know that none of more than 1321
+  bytes passes, or 1341 over IPv6, as in many tunnels, no session came up: a client read the first segment of the server's
+  answer alone, and what it needs of it is in two there. It puts them together now, whichever version the server is. (Found by
+  shuzijun, pull request 102.) And where a link on the way takes less than 1440 bytes and the ends do not know it, what is
+  sent again goes in segments that pass as well. By 40 ms a session is there after 0.5 to 1 s, which took more than five or
+  did not come. For that both ends are to be new.
+- **Several who download at once from a server of one processor each have their share.** Of three, by 40 ms and a hundredth lost, one
+  had 1 or 2 Mbit/s for as long as it went on, and the others all the rest: 320 to 740 each now. Where the server was busy to its
+  limit, whoever had just written to its socket had it again before another that waited for it was awake. By two processors four
+  who download have a fifth more between them. (Servers on Linux.)
+- **A page beside a download that comes another way is no slower than the page before.** What the download took of the line while one
+  was under way was never given back, and each went more slowly, down to a quarter of what there is. By 20 Mbit/s one page of ten took 187
+  ms, and takes 133.
+- **Where a network cuts each connection after a few packets, the next one is always had in time.** That one was spent could go
+  unnoticed if it was so in the very moment that its length was set, and then nothing went for half a second.
+- **A server that listens at several ports, `-listen :443,8443`, prints its links.** With `-link` it said `the link does not
+  parse` and ended.
+- **What a site pushes all the time comes no later beside a download than it did before 314.67**: by 80 Mbit/s that lose 16 % in
+  spells 255 ms in the middle, for 260.
+- **The documentation is written anew**, by what you want to do: [run a server](docs/server.md), reach
+  [your own machines](docs/machines.md), get through [difficult networks](docs/difficult-networks.md), carry
+  [one application](docs/udp.md), or find out [what is wrong](docs/troubleshooting.md). [How it works](docs/how-it-works.md) is
+  a fifth as long, and what was measured has a [page of its own](docs/measurements.md). The example files have every setting
+  there is, with a line on what it does and what holds without it.
+
 ## 314.67 — 2026-12-31
 
 - **Where a network cuts each connection that is begun at your end after a few packets, the server begins them.** Some let

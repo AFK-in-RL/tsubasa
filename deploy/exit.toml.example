@@ -14,8 +14,7 @@
 
 mode = "server"
 
-# The UDP port: open it in your provider's firewall, if there is one. Several: ":15300-15307", or ":443,8443", with
-# the port behind the address when you print the link: -link server.example:443.
+# The UDP port: open it in your provider's firewall, if there is one. Several: ":15300-15307", ":443,8443".
 listen = ":15300"
 
 # The tunnel's own network: this server is .1, your devices are .2, .3, ... With IPv6: "10.9.0.1/24,fd09::1/64".

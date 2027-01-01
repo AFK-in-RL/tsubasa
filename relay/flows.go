@@ -7,7 +7,9 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"encoding/binary"
 	"math"
+	"math/rand/v2"
 	"net"
 	"net/netip"
 	"slices"
@@ -569,11 +571,16 @@ const (
 	portsAhead           = 32              // so many at a time the next run is told of, where they are
 )
 
-// port renames a flow onto the next of a ring of ports. It goes round by the clock, and further where more are needed, in an order that the
-// password draws: nobody on the way can tell what is next, and the next run goes on where this one is.
+// port renames a flow onto the next of a ring of ports. It goes round by the clock, and further where more are needed, in an order that
+// nobody on the way can tell, and that the next run goes on in where this one is. Each machine has its own: of two behind one address
+// that share a password, one would follow at the heels of the other, onto ports that were all had a moment ago.
 func (s *Sites) port(psk []byte) int {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	if s.known.Order == 0 && s.Save != nil {
+		s.known.Order = rand.Uint64() | 1
+		s.changed()
+	}
 	clock := time.Now().UnixNano() / int64(portRests/portCount)
 	s.turn = max(s.turn+1, clock)
 	if s.turn > max(clock, s.known.Turn) {
@@ -583,7 +590,7 @@ func (s *Sites) port(psk []byte) int {
 	x := int(s.turn % portCount)
 	for i := range 4 { // a Feistel network of 14 bits
 		h := hmac.New(sha256.New, psk)
-		h.Write([]byte{'p', byte(i), byte(x & 127)})
+		h.Write(binary.LittleEndian.AppendUint64([]byte{'p', byte(i), byte(x & 127)}, s.known.Order))
 		x = x&127<<7 | x>>7 ^ int(h.Sum(nil)[0]&127)
 	}
 	return portFirst + x

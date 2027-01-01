@@ -181,6 +181,7 @@ type Config struct {
 	shun     string                                         // a site that the next flow does not ask for, if there is another; those after it may
 	knocks   bool                                           // the server can begin a flow to where this one goes (canKnock)
 	serves   int                                            // the path that its flow is to find a way for, counted from 1 (prefetch); 0: none
+	other    bool                                           // the path's next flow is another way for it to go, and measured from the beginning (drawFlow)
 	to       netip.AddrPort                                 // where it goes,
 	server   netip.AddrPort                                 // the server as the client was given it,
 	nth      int                                            // and which of the names there are a session's first flow asks for
@@ -229,9 +230,12 @@ type Config struct {
 	ConnWindow   uint64
 	// MaxRate is the most bits a second, IP and UDP headers counted, that
 	// the streams this end sends take on the wire, a server's shared by its
-	// stream connections (rateLine). What goes as packets is not held to it.
+	// stream connections. What goes as packets is not held to it.
 	// 0: no bound.
 	MaxRate int64
+	// Uplink is what they share it on, and several clients of one program do: by two servers at once their
+	// uploads had twice what the line carries. nil: a server's or a client's own.
+	Uplink *Uplink
 	// ClientToClient, on a VPN server of several clients over one TUN, hands a
 	// packet from one client for another's inner address to that client, and
 	// lets a stream be opened to one. Off, such a packet is dropped and such a
@@ -685,7 +689,6 @@ type Server struct {
 	taking      sync.Mutex                                               // of the next, while it is taken up
 	left        *left                                                    // what another server left it to go on with (GoOn)
 	were        atomic.Pointer[map[netip.AddrPort][]*wasPeer]            // and who had a session with that one, for a while
-	rateLine    rateLine                                                 // MaxRate's, its stream connections' together
 	streamDial  func(ctx context.Context, addr string) (net.Conn, error) // tests: in place of dialTarget("tcp")
 	udpDial     func(ctx context.Context, addr string) (net.Conn, error) // tests: in place of dialTarget("udp")
 	udpIdle     time.Duration                                            // tests: in place of udpFlowIdle
@@ -913,6 +916,7 @@ func NewServer(conn packetWire, upstream *net.UDPAddr, cfg Config) *Server {
 	if cfg.Mesh != nil {
 		cfg.bare, cfg.relays = true, true // to who goes on to another node (Peer.To) it is a relay
 	}
+	cfg.Uplink = cmp.Or(cfg.Uplink, new(Uplink))
 	s := &Server{
 		conn:     conn,
 		upstream: upstream,
@@ -3391,7 +3395,8 @@ func (c Config) openAsked(addr *net.UDPAddr, l *link.Link, path uint8, obf *obfs
 			open = handshakeSegments
 		}
 		within := 2*l.HandshakeRTT() + lookResend
-		_, _, err := open(wc, c, &crypto.PathJoin{SID: l.ID(), Path: path, Back: c.lookSegments() && !c.NoRenew && l.PeerAnnounced(crypto.CapCredit)}, within)
+		_, _, err := open(wc, c, &crypto.PathJoin{SID: l.ID(), Path: path, Back: c.lookSegments() && !c.NoRenew && !c.other && l.PeerAnnounced(crypto.CapCredit)}, within)
+		c.other = false
 		if answered = err == nil; !answered {
 			c.logf("session %d: path %d begins without its handshake answered: %v", l.ID(), path, err)
 		}

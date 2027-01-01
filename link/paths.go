@@ -1527,7 +1527,7 @@ func (l *Link) Paths() []PathStat {
 		}
 		st.Loss, st.Known = l.paths[i].est.Loss()
 		st.On = l.paths[i].est.LossSamples()
-		st.Judged = ps.send[i].judged
+		st.Judged = l.paths[i].est.LossCounted() >= ps.judge() // and of an only one, which is not chosen
 		st.Active = isActive(active, uint8(i))
 		st.DataOut = -1
 		if at := ps.send[i].dataAt.Load(); at != 0 {
@@ -1658,6 +1658,14 @@ func (l *Link) PathAnew(path uint8) {
 	l.By(time.Now())
 }
 
+// PathCame has what comes on a path counted from now on alone: what the peer had under way by the flow before is here.
+func (l *Link) PathCame(path uint8) {
+	l.rmu.Lock()
+	l.paths[path].in.Reset()
+	l.paths[path].dataAt = time.Time{}
+	l.rmu.Unlock()
+}
+
 // PathElsewhere is PathMoved for a path that goes on from another network: it starts from the rate
 // it had, carefully (cc.Estimator.Resume), as a session made in another's place does.
 func (l *Link) PathElsewhere(path uint8) {
@@ -1735,6 +1743,7 @@ func (l *Link) resetPathLocked(path uint8) {
 	s.reportedAt.Store(time.Now().UnixNano())
 	s.bytesThen.Store(s.bytes.Load())
 	s.dueFrom.Store(0)
+	s.dataAt.Store(0)
 	l.paths[path].est.Reset()
 	l.paths[path].est.Seed(l.HandshakeRTT())
 	for j := range l.paths {

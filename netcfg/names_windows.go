@@ -139,7 +139,9 @@ func adapterGUID(tun string) (id windows.GUID, err error) {
 	return id, errors.Join(err, is)
 }
 
-// flushDNS has Windows forget the answers it holds: that there is no such name, say.
+// ForgetNames has the system forget the answers it holds: that there is no such name, say.
+func ForgetNames() { flushDNS() }
+
 func flushDNS() {
 	if p := windows.NewLazySystemDLL("dnsapi.dll").NewProc("DnsFlushResolverCache"); p.Find() == nil {
 		_, _, _ = p.Call()

@@ -174,6 +174,11 @@ often different. Packets go by the routes that lose least, where one more percen
 delay. A route that is not used carries a small packet now and then and is taken up again when it gets better.
 One that stops answering is left within a second.
 
+There are networks that hold a connection down once it has brought much. When all that a session uses lose
+clearly more than they did, it begins another, in the place of the worst if there may be no more. If that
+brings most of what comes, the others that are held down are exchanged too, one after another. If not, it was
+the line, and it is longer until the next.
+
 Streams choose anew for each packet: by which route would it be there soonest? A small request passes a
 download that fills one route on another one that is empty. A download uses all routes that add speed. Whether
 one does is seen from the queues: two routes whose queues grow and shrink together share a line, and using
@@ -357,8 +362,20 @@ Only TCP is done like this. A call or a ping waits for the real address.
   ask by the physical network card, so the network you are in does not learn the names.
 - **macOS** gets yamabiko's resolvers in all network services.
 - **Linux** is told through systemd-resolved; without it a firewall rule leads the questions into the tunnel.
+- **Browsers and systems that would switch to encrypted DNS by themselves** first ask whether they may, and
+  are told no.
 
 Names that only your own network can know, like `nas.lan`, are asked there.
+
+### An address from somebody else
+
+A program may have its address from an encrypted DNS of its own, and that can be wrong. But the first thing it
+says on a connection, in TLS or HTTP, is the name of the site. yamabiko reads it there, so your rules hold,
+and looks the name up itself. If the program's address does not answer, or shows a certificate for another
+site, the connection is made again to the right one, before the program has noticed anything. A server that
+uses a foreign name on purpose is recognised by its certificate and left alone. What goes to an address in
+your own country stays outside the tunnel, and nothing is read there unless
+[your rules have it come in](https://github.com/AFK-in-RL/yamabiko/blob/main/docs/routing.md#which-rule-wins).
 
 ## What changes on a machine
 
