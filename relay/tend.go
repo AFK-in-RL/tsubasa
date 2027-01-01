@@ -67,11 +67,15 @@ func (c *Client) thirdsPass(l *link.Link) bool {
 		return false
 	}
 	c.mu.Lock()
-	server, from, underTCP := c.sessionOf, c.wayOut, c.underTCP
+	if c.link != l {
+		c.mu.Unlock()
+		return true
+	}
+	server, from, underTCP, sites := c.sessionOf, c.wayOut, c.underTCP, c.cfg().Sites
 	c.mu.Unlock()
 	_, apart := l.ApartPath()
 	if at, err := netip.ParseAddrPort(server); err == nil && from != nil && !underTCP && !apart {
-		c.cfg().Sites.passes(at.Addr(), from)
+		sites.passes(at.Addr(), from)
 	}
 	return true
 }
@@ -79,13 +83,17 @@ func (c *Client) thirdsPass(l *link.Link) bool {
 // lineCarries notes what the server has measured of the way to this machine, for the next session by it.
 func (c *Client) lineCarries(l *link.Link) {
 	c.mu.Lock()
-	server, from, underTCP := c.sessionOf, c.wayOut, c.underTCP
+	if c.link != l {
+		c.mu.Unlock()
+		return
+	}
+	server, from, underTCP, sites := c.sessionOf, c.wayOut, c.underTCP, c.cfg().Sites
 	c.mu.Unlock()
 	if _, apart := l.ApartPath(); apart {
 		return // it may be of the other wire than the next begins on
 	}
 	if at, err := netip.ParseAddrPort(server); err == nil {
-		c.cfg().Sites.carries(at.Addr(), from, underTCP, *l.Line())
+		sites.carries(at.Addr(), from, underTCP, *l.Line())
 	}
 }
 
