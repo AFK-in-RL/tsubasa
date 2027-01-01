@@ -1358,7 +1358,9 @@ func (s *Server) handle(ctx context.Context, pkt []byte, addr *net.UDPAddr, ss *
 				s.reclaim(ss)
 			}
 		case link.EventKnock:
-			s.knockFor(ss, ev.Knock, addr)
+			if !way {
+				s.knockFor(ss, ev.Knock, addr)
+			}
 		case link.EventCarry:
 			ports := s.ports(ss)
 			ss.link.Alone(ev.Alone)
