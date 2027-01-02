@@ -29,6 +29,7 @@ func SetupHost(conn packetWire, cfg *Config) (undo func()) {
 	rules := netcfg.SetupServer(ports, tcp, lends, lent)
 	if cfg != nil {
 		cfg.FreePorts, cfg.ByLent = rules.ByFreePort(), rules.ByLent
+		cfg.Garbles = !netcfg.Reckons()
 	}
 	return rules.Undo
 }

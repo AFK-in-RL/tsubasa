@@ -1121,7 +1121,7 @@ func (l *Link) Silent() bool {
 	ps.mu.Lock()
 	defer ps.mu.Unlock()
 	if ps.asOne.Load() {
-		_, silent := ps.unheardLocked(now, func(s *pathSend) int { return s.need })
+		_, silent := l.unheardLocked(now, func(s *pathSend) int { return s.need })
 		return silent
 	}
 	silent := false
@@ -1148,14 +1148,19 @@ func (l *Link) AsOne() { l.ps.asOne.Store(true) }
 func (l *Link) Unheard() (since time.Time, ok bool) {
 	l.ps.mu.Lock()
 	defer l.ps.mu.Unlock()
-	return l.ps.unheardLocked(time.Now(), doubted)
+	return l.unheardLocked(time.Now(), doubted)
 }
 
 func doubted(s *pathSend) int { return min(s.doubt, s.need) }
 
-func (ps *pathSet) unheardLocked(now time.Time, enough func(*pathSend) int) (since time.Time, ok bool) {
+// unheardLocked goes by no flow that is on trial: those are cut, whoever is there. Caller holds ps.mu.
+func (l *Link) unheardLocked(now time.Time, enough func(*pathSend) int) (since time.Time, ok bool) {
+	ps := &l.ps
 	for i := range ps.send {
 		s := &ps.send[i]
+		if l.paths[i].flow.credit.Load() == OnTrial {
+			continue
+		}
 		if t, silent := s.silentLocked(now, enough); silent && s.unackedSince.Load() > ps.arrived.Load() && (!ok || t.Before(since)) {
 			since, ok = t, true
 		}

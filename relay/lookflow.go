@@ -166,6 +166,7 @@ func (f *lookFlow) begin(ask bool) error {
 		_ = wc.Close()
 		return err
 	}
+	f.cfg.hails() // behind it: where that gets through they do, though the line was down until just now
 	if was := f.cur.Swap(c); was != nil {
 		_ = was.Close()
 	}
@@ -193,6 +194,7 @@ func (f *lookFlow) sendAgain(c *lookConn) {
 			return
 		}
 		if flight, err := c.hello.Resend(); err == nil {
+			f.cfg.hails()
 			_ = writeAll(c.c, flight)
 		}
 		f.sendAgain(c)

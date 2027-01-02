@@ -67,10 +67,10 @@ func (c *Client) thirdsPass(l *link.Link) bool {
 		return false
 	}
 	c.mu.Lock()
-	server, from, underTCP := c.sessionOf, c.wayOut, c.underTCP
+	own, server, from, underTCP := c.link == l, c.sessionOf, c.wayOut, c.underTCP
 	c.mu.Unlock()
 	_, apart := l.ApartPath()
-	if at, err := netip.ParseAddrPort(server); err == nil && from != nil && !underTCP && !apart {
+	if at, err := netip.ParseAddrPort(server); err == nil && own && from != nil && !underTCP && !apart {
 		c.cfg().Sites.passes(at.Addr(), from)
 	}
 	return true
@@ -79,10 +79,10 @@ func (c *Client) thirdsPass(l *link.Link) bool {
 // lineCarries notes what the server has measured of the way to this machine, for the next session by it.
 func (c *Client) lineCarries(l *link.Link) {
 	c.mu.Lock()
-	server, from, underTCP := c.sessionOf, c.wayOut, c.underTCP
+	own, server, from, underTCP := c.link == l, c.sessionOf, c.wayOut, c.underTCP
 	c.mu.Unlock()
-	if _, apart := l.ApartPath(); apart {
-		return // it may be of the other wire than the next begins on
+	if _, apart := l.ApartPath(); apart || !own {
+		return // it may be of the other wire than the next begins on, or come from the server before this one
 	}
 	if at, err := netip.ParseAddrPort(server); err == nil {
 		c.cfg().Sites.carries(at.Addr(), from, underTCP, *l.Line())
@@ -123,7 +123,7 @@ func (c *Client) tend(ctx context.Context) {
 		var due <-chan time.Time
 		var paths <-chan struct{}
 		if l != nil {
-			paths = l.PathNews()
+			paths = l.PathNews() // before they are looked at: of what came first it says nothing
 			now := time.Now()
 			if l != on { // the session is told first what is asked of it
 				on, a.cfg, long = l, s.Config, false

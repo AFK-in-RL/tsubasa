@@ -391,21 +391,6 @@ func leavesFrom(own []netip.Addr, a netip.Addr) bool {
 	return slices.Contains(own, c.LocalAddr().(*net.UDPAddr).AddrPort().Addr().Unmap().WithZone(""))
 }
 
-// addrsOf are the addresses of the interface name.
-func addrsOf(name string) (list []netip.Addr) {
-	ifc, err := net.InterfaceByName(name)
-	if err != nil {
-		return nil
-	}
-	addrs, _ := ifc.Addrs()
-	for _, on := range addrs {
-		if p, err := netip.ParsePrefix(on.String()); err == nil {
-			list = append(list, p.Addr().Unmap())
-		}
-	}
-	return list
-}
-
 // HasAddr reports whether a is one of the addresses of the interface name.
 func HasAddr(name string, a netip.Addr) bool {
 	return slices.Contains(addrsOf(name), a.Unmap().WithZone(""))

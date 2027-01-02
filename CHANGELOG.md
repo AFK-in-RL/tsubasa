@@ -13,6 +13,53 @@ What two ends of a tunnel settle in the handshake is still the **wire
 protocol version** and what each can do; `-version` on any command prints
 the release and that version both.
 
+## 314.75 — 2027-01-02
+
+- **Where a network cuts each connection after a few packets, one that the server began and that was cut is not the end of it.** Some
+  let those be that are begun outside. If one was cut all the same, the client asked for none in the next ten minutes, and went from one of its
+  own to the next. Now the next one finds out at once, and the one after it once it has been so for as long again, ten minutes at the most.
+  On a real line another that went on was found in 10 of 11 sessions whose first was cut, and in none of 7 before. (By
+  derpcrawler, pull request 119, with these measurements.)
+- **Where a network cuts each connection after a few packets, a download runs on.** Such a network remembers the port of a
+  connection for three minutes. After two all of them had been had, and it stood still, or nearly. Twice as many are taken in turn
+  now, over UDP and fake-TCP, and none sooner than it has rested. And from far away it was now and then taken that connections which the
+  server begins go on there, for what was still under way by the last ones counted for the next. All went by such then, the session
+  was lost, and a download stood for ten seconds, or for good. With 25 packets to a connection there are 16 to 21 Mbit/s over fake-TCP
+  in the third minute from 60 ms away, for none, and 3 to 10 from 290 ms away, for 2; and over UDP from there 3 without a break, for 2
+  with some.
+- **Where a network cuts each connection after a few packets, a website that helps there no more is left at once.** Some let those be
+  that ask for certain ones. A client that has found one asks for it from then on, also after a new start. When its connections were cut as
+  well, each one that asked for another website was closed again as soon as it was there, for a better one was held to be known. So there
+  was a new one each round trip, and hardly anything came; and the next session began with the same website. With 25 packets to a
+  connection, over fake-TCP from 60 ms away, one small request in twenty was answered within a second, and 999 in a thousand are now.
+  (Found by derpcrawler, issue 120.)
+- **A server whose network card leaves checksums to the system is as fast by all of its ports.** Linux gets them wrong then, from 6.11
+  on, for datagrams that it is given together and that leave by another port than the one listened on, as they do for a client that
+  came by one that no program has. None of them arrived, and it had 5 to 15 Mbit/s of 180. Each connection is asked now whether
+  they do, and has them one by one until then. (`ethtool -k` says `tx-checksumming: off` of such a card.)
+- **A line that was down for a second is not taken for a network that cuts connections.** Under a look another connection is
+  opened where one falls silent, and the traffic goes on by whichever is answered first. The silent one had been asked once, while
+  the line was still down; so it counted as cut, and its website was given up for a day. Two such made a rule, and many more
+  connections were opened at once, to be ready for the next: on a line that loses a tenth, and was down for a second four times in
+  half a minute, up to 37 in one second. Now the silent one is asked each time that another is, and it is 11 at the most. And where
+  connections ended after thousands of packets, as all do when a router is started again, that is put down to the network for
+  ten minutes and no longer for a day.
+- **A session comes to its speed where long packets do not pass.** A client that knows what the line had last time has the first page
+  sent at three quarters of that, and how it arrives says how to go on. Where those packets were too long for a link on the way it was never
+  said, and the session stayed below what the line carries. By 100 Mbit/s and with nothing longer than 1300 bytes a first page of a
+  megabyte takes 255 ms for 273, and a download after it has 91 Mbit/s for 86. And a speed that was found to be too high is no longer taken up
+  again after the next pause. (Found by aborkun, pull request 112.)
+- **The processor has less to do.** To seal a packet and to open one leaves nothing behind that has to be cleared away: 7 % less for the
+  two on an EPYC Milan, 4 and 6 % on a Ryzen with AVX-512. On a processor with AVX2 and no GFNI the repairs of 128 or 256 packets take
+  15 to 25 % less where those are no longer in its near cache. And beside 512 streams that lie idle a download takes 5 % less.
+  (By aborkun, pull requests 104, 105, 116 and 117.)
+- **And some things that few will have met**, all but the last found by aborkun. A server on Linux whose memory was all used took that for no limit
+  on it, from then on (pull request 106). Where a line loses more than two thirds, a first page that is sent too fast is slowed down for its losses too
+  (110); and it is not for a report that came late (107). What a session says of its line just as the client goes to another server is not kept
+  as that one's (115). A client hears at once of a change of its paths that comes while it looks at them (114). A server begins no
+  connection to an address that only stands for a machine of the network (109). And streams that are over are let go of everywhere (108).
+  And under the TLS look a server's answer whose first part came twice was not read at times, where a line takes no segment longer than 536 bytes.
+
 ## 314.72 — 2027-01-01
 
 It works with any 310, 312, 313 or 314 at the other end.

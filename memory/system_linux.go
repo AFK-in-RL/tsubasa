@@ -34,15 +34,15 @@ func installed(root string) (left func() int64, most int64) {
 		b, _ := os.ReadFile(root + file)
 		return strings.TrimSpace(string(b))
 	}
-	of := func(file, name string) (n int64) { // the number behind a name, in lines of them
-		_, rest, _ := strings.Cut("\n"+read(file), "\n"+name)
+	of := func(text, name string) (n int64) { // the number behind a name, in lines of them
+		_, rest, _ := strings.Cut("\n"+text, "\n"+name)
 		if f := strings.Fields(rest); len(f) > 0 {
 			n, _ = strconv.ParseInt(f[0], 10, 64)
 		}
 		return n
 	}
 	most = math.MaxInt64
-	if n := of("/proc/meminfo", "MemTotal:"); n > 0 {
+	if n := of(read("/proc/meminfo"), "MemTotal:"); n > 0 {
 		most = n << 10
 	}
 	within := map[string]int64{} // the groups that are held to something, and to what
@@ -62,12 +62,13 @@ func installed(root string) (left func() int64, most int64) {
 		return nil, 0
 	}
 	return func() int64 {
-		n := int64(math.MaxInt64)
-		if kb := of("/proc/meminfo", "MemAvailable:"); kb > 0 {
-			n = kb << 10
+		n := most // where the kernel does not say: it is asked again before that is used up
+		if info := read("/proc/meminfo"); strings.Contains(info, "MemAvailable:") {
+			n = of(info, "MemAvailable:") << 10 // it may be none
 		}
 		for dir, most := range within { // what files take of it is there for whoever asks
-			n = min(n, most-of(dir+"/memory.current", "")+of(dir+"/memory.stat", "inactive_file ")+of(dir+"/memory.stat", "active_file "))
+			stat := read(dir + "/memory.stat")
+			n = min(n, most-of(read(dir+"/memory.current"), "")+of(stat, "inactive_file ")+of(stat, "active_file "))
 		}
 		return n
 	}, most

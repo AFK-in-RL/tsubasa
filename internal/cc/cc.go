@@ -351,7 +351,7 @@ func (e *Estimator) OnSend(ctr uint64, bytes int, now time.Time, kind Kind, asks
 		e.tags[int(t.n)&(len(e.tags)-1)] = t
 	}
 	if phase == crPhase {
-		r.cr.sent += float64(bytes)
+		r.cr.last = ctr
 	}
 	if !filler {
 		// A filler takes none of the path's window: an end that only
@@ -710,6 +710,8 @@ func (e *Estimator) span(a Ack) (own float64, tooLong uint64) {
 			r.crFate(in, k.bytes-in)
 		}
 	}
+	r.cr.told = a.Ctr
+	r.crJudge()
 	return own, tooLong
 }
 

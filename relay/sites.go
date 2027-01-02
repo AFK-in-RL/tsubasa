@@ -72,7 +72,11 @@ type Sites struct {
 	odd    map[string]time.Time // by kind and atPort: since when flows that ask for one fall silent as no others do (cut)
 	drawn  map[string][]string  // the order of siteNames for a password and a server
 	hellos []siteHello
-	turn   int64 // how far the ring of this machine's ports has been gone round (port)
+	turn   int64                         // how far the ring of this machine's ports has been gone round (port),
+	had    [portCount / portsAhead]int64 // and when so many of them at a time were last had, unix nanoseconds,
+	begun  bool                          // and that this run has had any,
+	next   int64                         // when the next is to be had,
+	rested int64                         // and which of these are the first that have not rested yet (portIn)
 	save   sync.Mutex
 }
 
@@ -120,7 +124,7 @@ func (f Far) clone() Far {
 }
 
 // count is after how many datagrams a flow is cut, by the middle of those that were, 0 for none, and whether that is a
-// rule: others agree.
+// rule: others agree, and it was not long ago if they had carried much (manyCutFor).
 func (f Far) count() (n int, rule bool) {
 	if len(f.Cuts) == 0 {
 		return 0, false
@@ -132,7 +136,7 @@ func (f Far) count() (n int, rule bool) {
 			agree++
 		}
 	}
-	return n, agree >= cutsBelieved
+	return n, agree >= cutsBelieved && (n < flowGoesOn || time.Since(f.At) < manyCutFor)
 }
 
 type siteHello struct {
@@ -217,10 +221,10 @@ func (s *Sites) cut(kind, name string, port uint16, n int, begun, fell time.Time
 			f.Off = make(map[string]time.Time)
 		}
 		switch f.Off[at] = fell; {
-		case early:
-			f.Off[at] = fell.Add(fell.Sub(since) - siteCutFor) // and then after as long as it has been so
 		case name == byServer:
-			f.Off[at] = fell.Add(min(fell.Sub(since), knockAgain) - knockAgain) // as in untried
+			f.Off[at] = fell.Add(min(fell.Sub(since), knockAgain) - knockAgain) // and then after as long as it has been so, as in untried
+		case early:
+			f.Off[at] = fell.Add(fell.Sub(since) - siteCutFor)
 		default:
 			delete(s.odd, kind+at)
 		}

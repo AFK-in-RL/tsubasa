@@ -134,7 +134,7 @@ func (l *Link) flowBegins(path uint8) {
 	in, of := l.cameOn(path)
 	l.after[path].Store(nil)
 	f.mu.Lock()
-	f.prior, f.came, f.sure = f.had, in-f.in, f.settled
+	f.prior, f.came, f.sure = f.had, in-min(in, f.in), f.settled
 	f.out, f.in, f.of, f.had, f.settled = out, in, of, f.has, out == 0 // before the first of all the peer had none
 	f.mu.Unlock()
 	l.ps.send[path].young.Store(l.young > 0)
@@ -242,13 +242,13 @@ func (l *Link) Carried(path uint8) int {
 }
 
 // unproven says that no flow has come past where networks that cut them soon do so (Young) since this end sends from where it does, and that it is
-// not known either how many datagrams one carries.
-func (l *Link) unproven() bool {
-	if l.proven.Load() {
+// not known either how many datagrams the path's carries.
+func (l *Link) unproven(path uint8) bool {
+	if l.proven.Load() || l.paths[path].flow.credit.Load() > 0 {
 		return false
 	}
 	for i := range l.paths {
-		if l.paths[i].flow.credit.Load() > 0 || l.Carried(uint8(i)) >= l.soon {
+		if l.Carried(uint8(i)) >= l.soon {
 			l.proven.Store(true)
 			return false
 		}
@@ -260,7 +260,7 @@ func (l *Link) unproven() bool {
 // good at the end that only listens, it has nothing on its way that an answer could be missed for: a page of which the beginning had come
 // stood for half a minute. So its acknowledgements ask, and nothing goes for that which would not have gone.
 func (l *Link) unsure(path uint8) bool {
-	if !l.unproven() {
+	if !l.unproven(path) {
 		return false
 	}
 	l.ps.mu.Lock()
@@ -271,10 +271,19 @@ func (l *Link) unsure(path uint8) bool {
 // carried is that, of the peer's so many having come by the path. What it says of this end's is of the flow before, too, until it
 // is settled.
 func (f *flow) carried(in uint64) uint64 {
-	if in -= f.in; f.settled {
+	if in -= min(in, f.in); f.settled {
 		in += f.has - min(f.had, f.has)
 	}
 	return in
+}
+
+// Late has the peer's next datagram on the path not count for its flow: it came by the one before, where it was under way when that was
+// exchanged. From far away those of two or three came together, and a flow that was cut as they were had carried twice as many.
+func (l *Link) Late(path uint8) {
+	f := &l.paths[path].flow
+	f.mu.Lock()
+	f.in++
+	f.mu.Unlock()
 }
 
 // CarriedBeside is the most that the flow of another path has, of those that take what traffic there is and are not known to

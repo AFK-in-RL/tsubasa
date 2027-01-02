@@ -36,6 +36,7 @@ import (
 	"github.com/AFK-in-RL/tsubasa/internal/calib"
 	"github.com/AFK-in-RL/tsubasa/internal/cc"
 	"github.com/AFK-in-RL/tsubasa/internal/due"
+	"github.com/AFK-in-RL/tsubasa/internal/faketcp"
 	"github.com/AFK-in-RL/tsubasa/internal/fec"
 	"github.com/AFK-in-RL/tsubasa/internal/frame"
 	"github.com/AFK-in-RL/tsubasa/internal/mimic"
@@ -131,6 +132,9 @@ type Config struct {
 	// to the one that is listened on (netcfg.ServerRules), and whether the flow from an address
 	// came by one of them (freePorts).
 	FreePorts func(from netip.AddrPort) bool
+	// Garbles (Server) says that what the system is given as one message, to cut up, arrives by some flows and not by others
+	// (netcfg.Reckons).
+	Garbles bool
 
 	// Spare (Server) are those of them that sessions are told of (SparePorts); empty: any.
 	Spare []uint16
@@ -187,6 +191,7 @@ type Config struct {
 	nth      int                                            // and which of the names there are a session's first flow asks for
 	gone     func(*link.Link)                               // told that a server does not have the session any more
 	back     func()                                         // told that a flow has come back
+	beside   func()                                         // asks the flow in whose place this one would come, each time that this one is asked (nextFlow)
 	without  crypto.Caps                                    // tests: what this end does not announce, as an older one
 	judgeOn  int                                            // tests: packets a path is judged on (link.JudgeOn); 0 for the link's own
 	mtu      int                                            // how long a packet may be on the way to the server; 0: nobody says (routeMTU)
@@ -820,6 +825,7 @@ type serverSession struct {
 	asked      atomic.Int64            // and since when it is asked for that whether its client is there; 0: it is not
 
 	mu    sync.Mutex
+	asks  [crypto.MaxPaths]flowJoins    // whether runs arrive by the flow that a path has
 	peer  *net.UDPAddr                  // where the session's first path comes from
 	came  bool                          // a packet of the session has, and not its handshake alone
 	paths [crypto.MaxPaths]*net.UDPAddr // and each further one, by path
@@ -935,8 +941,10 @@ func NewServer(conn packetWire, upstream *net.UDPAddr, cfg Config) *Server {
 	if cfg.FreePorts != nil {
 		s.free = &freePorts{came: cfg.FreePorts, draw: func() uint16 { return oneOf(cfg.Spare) }}
 	}
-	if !joinsUnasked {
-		s.joins = new(joins)
+	if !joinsUnasked || cfg.Garbles {
+		if s.joins = new(joins); cfg.Garbles {
+			s.joins.state.Store(joinsVanish) // but for what each path's flow is found to take (joinsTo)
+		}
 	}
 	s.fakes = fakesOf(conn)
 	s.newUpstream = func(_ context.Context, _ uint32) (upConn, error) {
@@ -1358,7 +1366,7 @@ func (s *Server) handle(ctx context.Context, pkt []byte, addr *net.UDPAddr, ss *
 				s.reclaim(ss)
 			}
 		case link.EventKnock:
-			if !way {
+			if !way { // one that stands for a node is no address to send to
 				s.knockFor(ss, ev.Knock, addr)
 			}
 		case link.EventCarry:
@@ -3335,11 +3343,18 @@ func (c Config) dialWire(addr *net.UDPAddr) (wireConn, error) {
 		if _, _, err := c.wayOut(addr); err != nil {
 			return nil, err
 		}
-		return dialFakeTCPWire(addr, 5*time.Second, c.synISN(time.Now()))
+		if c.Look != "" && c.Sites != nil {
+			if w, err := dialFakeTCPWire(addr, c.Sites.port(c.PSK), 5*time.Second, c.synISN(time.Now())); err == nil || !errors.Is(err, faketcp.ErrPortUsed) {
+				return w, err
+			}
+		}
+		return dialFakeTCPWire(addr, 0, 5*time.Second, c.synISN(time.Now()))
 	}
 	from := 0
-	if c.Look != "" && c.Sites != nil && runtime.GOOS != "windows" { // which gives one after another itself
-		from = c.Sites.port(c.PSK)
+	if c.Look != "" && c.Sites != nil {
+		if from = c.Sites.port(c.PSK); runtime.GOOS == "windows" {
+			from = 0 // that gives one after another itself
+		}
 	}
 	udp, err := c.dialUDP(addr, from)
 	if err != nil && from != 0 {
@@ -3372,6 +3387,7 @@ func (c Config) openFlow(addr *net.UDPAddr, l *link.Link, path uint8, obf *obfs.
 // openAsked is openFlow that also says whether its hello was answered, if that was waited for.
 func (c Config) openAsked(addr *net.UDPAddr, l *link.Link, path uint8, obf *obfs.Obfuscator) (_ wireConn, answered bool, _ error) {
 	c.to = placeAt(addr)
+	c.hails()
 	if c.lookQUIC() && l.PeerAnnounced(crypto.CapBack) {
 		f, err := c.lookFlow(nil, addr, l, path)
 		if err != nil {

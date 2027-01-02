@@ -54,7 +54,7 @@ func NewGCM(key []byte) (*GCM, error) {
 	return &GCM{std, newTable(key)}, nil
 }
 
-// GCM is AES-256-GCM, a cipher.AEAD.
+// GCM is a cipher.AEAD. Called by its own type it leaves a nonce on its caller's stack.
 type GCM struct {
 	cipher.AEAD
 	t *table
@@ -64,7 +64,6 @@ var errOpen = errors.New("vaes: message authentication failed")
 
 func (g *GCM) Seal(dst, nonce, plaintext, data []byte) []byte {
 	if g.t == nil || len(plaintext) > most || len(data) > aes.BlockSize || len(nonce) != nonceSize {
-		// Copy nonce before the interface call so it stays off the heap on the fast path.
 		return g.AEAD.Seal(dst, bytes.Clone(nonce), plaintext, data)
 	}
 	all, out := extend(dst, len(plaintext)+tagSize)

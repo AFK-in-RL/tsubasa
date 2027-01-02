@@ -12,13 +12,13 @@ import (
 	"testing"
 )
 
-// widths runs f with each width this processor has.
+// widths runs f with each width this processor has, and with none.
 func widths(t *testing.T, f func(t *testing.T)) {
 	if width == 0 {
 		t.Skip("this processor has no AES that is used: the standard library does the work")
 	}
 	defer func(w int) { width = w }(width)
-	for _, w := range []int{512, 256, 128} {
+	for _, w := range []int{512, 256, 128, 0} {
 		if w <= width {
 			width = w
 			t.Run(strconv.Itoa(w), f)
@@ -69,14 +69,7 @@ func testKeys(t *testing.T) {
 // two turns of the loop and its rests, with data to authenticate of every
 // length to past three vectors, at any alignment, in place and not; nothing
 // written past the end.
-func TestGCM(t *testing.T) {
-	func(w int) {
-		defer func() { width = w }()
-		width = 0
-		t.Run("std", testGCM)
-	}(width)
-	widths(t, testGCM)
-}
+func TestGCM(t *testing.T) { widths(t, testGCM) }
 
 func testGCM(t *testing.T) {
 	r := rand.New(rand.NewPCG(2, 2))
@@ -115,6 +108,13 @@ func testGCM(t *testing.T) {
 	}
 	try(65535, 13)
 	try(1<<20+7, 5000)
+	packet, head := make([]byte, 1200+tagSize), make([]byte, 8)
+	if n := testing.AllocsPerRun(100, func() {
+		var nonce [nonceSize]byte // which stays on the stack
+		_, _ = g.Open(packet[:0], nonce[:], g.Seal(packet[:0], nonce[:], packet[:1200], head), head)
+	}); n > 0 && width > 0 {
+		t.Errorf("a packet sealed and opened leaves %v pieces to the collector", n)
+	}
 }
 
 // Any bit changed, of the ciphertext, the tag, the nonce or the data, and
@@ -159,32 +159,6 @@ func testOverlapIsRefused(t *testing.T) {
 		}
 	}()
 	g.Seal(b[8:8], make([]byte, 12), b[:300], nil)
-}
-
-func TestGCMNoAlloc(t *testing.T) { widths(t, testGCMNoAlloc) }
-
-func testGCMNoAlloc(t *testing.T) {
-	g, err := NewGCM(make([]byte, KeySize))
-	if err != nil {
-		t.Fatal(err)
-	}
-	pt := make([]byte, 256)
-	aad := make([]byte, 8)
-	out := make([]byte, 0, len(pt)+tagSize)
-	ct := g.Seal(nil, make([]byte, nonceSize), pt, aad)
-	sealAllocs := testing.AllocsPerRun(100, func() {
-		var nonce [nonceSize]byte
-		out = g.Seal(out[:0], nonce[:], pt, aad)
-	})
-	openAllocs := testing.AllocsPerRun(100, func() {
-		var nonce [nonceSize]byte
-		if _, err := g.Open(out[:0], nonce[:], ct, aad); err != nil {
-			t.Fatal(err)
-		}
-	})
-	if sealAllocs != 0 || openAllocs != 0 {
-		t.Fatalf("Seal/Open allocated %.0f/%.0f times, want 0/0", sealAllocs, openAllocs)
-	}
 }
 
 func TestCTR(t *testing.T) {

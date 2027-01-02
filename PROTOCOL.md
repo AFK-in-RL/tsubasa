@@ -801,7 +801,7 @@ and the first word of it has come it sends at once as many datagrams as are lack
 trip says which it is. If it goes on, the path that it was opened for goes on by that very flow: its datagrams come from there from
 then on, and the server follows. Nothing more goes by the other path, whose number is there for the next that is to be found out. The
 server begins the flows after that one. A network that cuts the flow has counted the knocks as well. After
-one that was cut it tries again in ten minutes; after one that nobody answered at once, and then after as long as that has been so.
+one that was cut, or that nobody answered, it tries again at once, and then after as long as that has been so, ten minutes at the most.
 Such a flow goes on in that network after minutes of silence, where the client's own that took its place (8.7) would be cut: it is
 let end after three.
 

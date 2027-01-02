@@ -283,6 +283,8 @@ cut.
 The first one that is cut tells nobody: an answer stops, as it may anywhere. So until one connection has come
 past 64 packets in a network, what yamabiko sends to say that it has something also asks the server for a
 word. When that does not come it opens another connection beside the first, and goes on by whichever answers.
+Each time that it asks on the new one it asks on the first as well, so a line that was down for a moment is not
+taken for such a network.
 
 **The server begins.** Some of those networks cut only what is begun at your end. So one more thing is tried
 as a name is, before the names: the client says which connection it is about to open, the server sends the

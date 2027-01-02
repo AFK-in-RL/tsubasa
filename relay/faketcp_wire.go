@@ -147,7 +147,7 @@ func dueAgain(wc wireConn, most time.Duration) time.Duration {
 
 // dialFakeTCP brings up a client fake-TCP wire to server from the source IP of
 // the route to it; isn is from Config.synISN.
-func dialFakeTCP(server *net.UDPAddr, timeout time.Duration, isn uint32) (wireConn, error) {
+func dialFakeTCP(server *net.UDPAddr, from int, timeout time.Duration, isn uint32) (wireConn, error) {
 	probe, err := net.Dial("udp", server.String()) // no packet sent; just resolves the source IP
 	if err != nil {
 		return nil, fmt.Errorf("faketcp: route to %v: %w", server, err)
@@ -166,7 +166,7 @@ func dialFakeTCP(server *net.UDPAddr, timeout time.Duration, isn uint32) (wireCo
 	if !ok {
 		return nil, fmt.Errorf("faketcp: bad local ip %v", local.IP)
 	}
-	return faketcp.Dial(lip.Unmap(), 0, toAddrPort(server), mtu, isn, timeout)
+	return faketcp.Dial(lip.Unmap(), uint16(from), toAddrPort(server), mtu, isn, timeout)
 }
 
 // faketcpServerConn adapts a faketcp.WirePacketConn (netip.AddrPort-addressed) to

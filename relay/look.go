@@ -598,7 +598,8 @@ func handshakeSegments(wc wireConn, cfg Config, path *crypto.PathJoin, within ti
 		return nil, 0, err
 	}
 	tcp, ok := wc.(streamWire)
-	sess, took, err := untilAnswered(wc, within, hello, func() ([][]byte, error) { return hs.Hello(), nil }, func(seg []byte) (*crypto.Session, error) {
+	cfg.hails()
+	sess, took, err := untilAnswered(wc, within, hello, func() ([][]byte, error) { cfg.hails(); return hs.Hello(), nil }, func(seg []byte) (*crypto.Session, error) {
 		if !ok {
 			return hs.Receive(0, seg)
 		}

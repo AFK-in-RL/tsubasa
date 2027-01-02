@@ -451,7 +451,16 @@ func (s *Server) sendStreamBatch(st *serverStreams, path uint8, token uint32, pk
 	if s.toOutsider(ss, ws, peer) {
 		return firstErr
 	}
-	ask := s.joins.try(ss.link, ws, s.cfg.logf)
+	j, logf := s.joins, s.cfg.logf
+	if s.cfg.Garbles {
+		to := peer
+		if a := ss.pathAddr(path); path != 0 && a != nil {
+			to = a
+		}
+		j, logf = ss.joinsTo(path, to), func(string, ...any) {}
+		st.batch.by(j)
+	}
+	ask := j.try(ss.link, ws, logf)
 	st.wires, st.addrs = st.wires[:0], st.addrs[:0]
 	for _, w := range ws {
 		to := ss.leaving(w[wrapRoom:], peer)
@@ -463,7 +472,7 @@ func (s *Server) sendStreamBatch(st *serverStreams, path uint8, token uint32, pk
 		st.wires, st.addrs = append(st.wires, w), append(st.addrs, to)
 	}
 	err := st.batch.write(st.wires, st.addrs, ss.link.PeerAnnounced(crypto.Cap312))
-	s.joins.done()
+	j.done()
 	if err != nil {
 		return err
 	}

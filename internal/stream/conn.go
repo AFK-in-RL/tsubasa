@@ -349,6 +349,7 @@ type Conn struct {
 	still        bool         // no stream owed anything when they were last gone over (anyStream)
 	inHand       uint64       // the packet whose frames are being taken, if it is kept (lend)
 	share        atomic.Int64 // what each stream may hold unsent (grant)
+	floor        atomic.Int64 // a first flight, of packets as long as they might be at the loop's last turn: the least of a stream's window
 	hungry       bool         // it is one of asking
 	within       int64        // what this program is to keep within, when it last began to ask
 	noRoom       atomic.Bool  // there is no memory (Config.Room)
@@ -2531,6 +2532,8 @@ func (c *Conn) queueWindowUpdates(now time.Time) {
 	var resets, finished []*Stream
 	var filling int
 	share := int(c.share.Load())
+	// (To ask for that takes the session's locks, and each stream did, those that lie idle too.)
+	c.floor.Store(int64(cc.FirstWindow * c.cfg.MaxPacket()))
 	at := mrand.IntN(max(len(ss), 1)) // of several that have sent as little none is to be the last each time
 	for range ss {
 		if at++; at >= len(ss) {

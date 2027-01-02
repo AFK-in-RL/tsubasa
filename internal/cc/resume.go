@@ -61,8 +61,9 @@ type careful struct {
 	state    crState
 	hint     Resume
 	until    time.Time // the unvalidated round trip ends
-	sent     float64   // bytes sent unvalidated
-	fate     phaseFate // what became of them
+	last     uint64    // what went last unvalidated, by its counter; 0: nothing has
+	told     uint64    // and up to where the reports have come
+	fate     phaseFate // what became of its bytes
 	maxRTT   time.Duration
 	from     uint64        // what had arrived by the jump's first report,
 	fromAt   time.Duration // and when, by the receiver's clock
@@ -109,7 +110,7 @@ func (b *Rate) crCheck(now time.Time, waiting int) {
 		b.jump(cr.hint, rtt)
 		cr.state, cr.until, cr.jumpedAt, cr.outcome = crUnvalidated, now.Add(b.minRTT), now, "jumped"
 	case crUnvalidated:
-		if cr.sent == 0 {
+		if cr.last == 0 {
 			cr.until, cr.jumpedAt = now.Add(b.minRTT), now // what waits may not go yet: the round trip begins with what does
 		} else if !now.Before(cr.until) {
 			cr.state = crValidating
@@ -129,17 +130,22 @@ func (b *Rate) sendPhase(limited bool) uint8 {
 func (b *Rate) crFate(delivered, lost float64) {
 	b.cr.fate.lost += lost
 	b.cr.fate.delivered += delivered
-	b.crJudge()
 }
 
+// crJudge judges a jump once all of it is told of. That goes by the last packet, and not by how many bytes are accounted for: those too
+// long for the path never are, and a jump that waited for them went on for as long as the session did.
 func (b *Rate) crJudge() {
 	cr := &b.cr
-	if cr.state != crValidating || cr.fate.lost+cr.fate.delivered < cr.sent-0.5 || cr.fate.lost+cr.fate.delivered == 0 {
+	if cr.state != crValidating || cr.told < cr.last {
+		return
+	}
+	if cr.fate == (phaseFate{}) { // all of it was: again, with what passes
+		cr.state, cr.last = crUnvalidated, 0
 		return
 	}
 	loss := cr.fate.lost / (cr.fate.lost + cr.fate.delivered)
 	usual := max(cr.hint.Loss, cr.hint.Seen)
-	if loss > usual+max(crExcessLoss, usual/2) || b.crQueued() {
+	if loss > usual+max(crExcessLoss, min(usual, 1-usual)/2) || b.crQueued() {
 		b.retreat(crRetreatShare * cr.fate.delivered / max(cr.until.Sub(cr.jumpedAt), b.minRTT).Seconds())
 		cr.outcome = "retreated"
 	} else {
@@ -170,7 +176,7 @@ func (b *Rate) crReport(out time.Duration, bytes uint64, at time.Duration) {
 		if rate := float64(bytes-cr.from) / took.Seconds(); rate < b.bw.get()/fullGrowth {
 			b.bw = maxFilter{}
 			b.bw.update(b.bwRound, rate, 0)
-			b.filled, b.hold = true, false
+			b.filled, b.hold, b.known = true, false, 0
 			cr.state, cr.outcome = crDone, "retreated"
 		}
 	}
@@ -185,14 +191,14 @@ func (b *Rate) crQueued() bool {
 func (b *Rate) jump(r Resume, rtt time.Duration) {
 	b.bw.update(b.bwRound, crJumpShare*r.Bandwidth, 0)
 	if b.minRTT == 0 || rtt < b.minRTT {
-		b.minRTT = rtt
+		b.minRTT = rtt // the handshake's, until the first report
 	}
 	if r.Loss > 0 && b.fateRuns == 0 {
 		b.lossDown, b.fateRuns = r.Loss, 1
 		b.fate[0] = phaseFate{(1 - r.Loss) * 65536, r.Loss * 65536} // as if of 64 kB
 	}
 	b.mode, b.pacingGain, b.cwndGain = bbrStartup, 1, 2
-	b.hold = true
+	b.filled, b.hold = false, true
 }
 
 // resumeStartup goes on from a validated jump probing upward, as startup does.
@@ -210,5 +216,5 @@ func (b *Rate) retreat(rate float64) {
 	}
 	b.enterStartup()
 	b.fullBw, b.fullBwRounds, b.inflatedRound, b.filled, b.hold = 0, 0, 0, false, false
-	b.ceiling = 0
+	b.ceiling, b.known = 0, 0
 }

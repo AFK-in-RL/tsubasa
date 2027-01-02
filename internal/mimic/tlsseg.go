@@ -108,7 +108,9 @@ func (c *SegClient) Receive(at int, seg []byte) (*crypto.Session, error) {
 	if at == 0 && !bytes.HasPrefix(c.answer, seg) {
 		c.answer = nil // more of the beginning than was there, or another
 	}
-	c.later = append(c.later, segPart{at, bytes.Clone(seg)})
+	if !slices.ContainsFunc(c.later, func(p segPart) bool { return p.at == at && bytes.Equal(p.b, seg) }) { // it would take the place of another
+		c.later = append(c.later, segPart{at, bytes.Clone(seg)})
+	}
 	for {
 		next := slices.IndexFunc(c.later, func(p segPart) bool { return p.at <= len(c.answer) })
 		if next < 0 {

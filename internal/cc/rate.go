@@ -25,7 +25,7 @@ type Rate struct {
 	bwRound uint64    // the rounds that have counted: those with enough to send
 	fed     bool      // the one under way is such a round
 	minRTT  time.Duration
-	minAt   time.Time
+	minAt   time.Time     // when that was last seen to be so; zero: it is the handshake's, if any
 	own     time.Duration // how long a queue this sender may have: what minRTT was when last asked (ProbeRTT)
 	least   windowedMin   // the shortest of the last ten to twenty seconds, whatever minRTT is taken for
 	// The shortest round trip of the last round, and of the one under way; and how much longer
@@ -356,7 +356,7 @@ func (b *Rate) onAck(now time.Time, delivered uint64, rs rateSample, inflight in
 			b.minRTT, b.minAt = rs.rtt, now
 		}
 		b.lastRTT, b.lastSent = rs.rtt, rs.sent
-		if b.minRTT == 0 || rs.rtt <= b.minRTT || (stale && rs.appLimited && b.mode != bbrProbeRTT) {
+		if b.minAt.IsZero() || rs.rtt <= b.minRTT || (stale && rs.appLimited && b.mode != bbrProbeRTT) {
 			if b.minRTT == 0 || rs.rtt > b.minRTT || b.own > rs.rtt {
 				b.own = rs.rtt
 			}
@@ -444,7 +444,7 @@ func (b *Rate) onAck(now time.Time, delivered uint64, rs rateSample, inflight in
 			}
 		}
 	}
-	if b.mode != bbrProbeRTT && b.minRTT > 0 && !now.Before(b.still) && (now.Sub(b.minAt) > minRTTWindow || !rs.appLimited && b.held(b.trip)) {
+	if b.mode != bbrProbeRTT && !b.hold && b.minRTT > 0 && !now.Before(b.still) && (now.Sub(b.minAt) > minRTTWindow || !rs.appLimited && b.held(b.trip)) {
 		b.ask(0.5)
 	}
 }

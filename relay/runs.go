@@ -4,6 +4,8 @@ package relay
 
 import (
 	"cmp"
+	"net"
+	"net/netip"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -124,6 +126,23 @@ func (j *joins) try(l *link.Link, ws [][]byte, logf func(string, ...any)) (ask [
 		}
 	}
 	return nil
+}
+
+// flowJoins is whether that is so by one flow (Config.Garbles).
+type flowJoins struct {
+	to    netip.AddrPort
+	joins *joins
+}
+
+// joinsTo is that by the flow that a path has now, to an address.
+func (ss *serverSession) joinsTo(path uint8, to *net.UDPAddr) *joins {
+	ss.mu.Lock()
+	defer ss.mu.Unlock()
+	f := &ss.asks[path]
+	if at := placeAt(to); f.joins == nil || f.to != at {
+		*f = flowJoins{at, new(joins)}
+	}
+	return f.joins
 }
 
 func (j *joins) done() {

@@ -301,7 +301,7 @@ type Link struct {
 
 	alarm alarm // when the session has something to do next (round.go)
 
-	after    [crypto.MaxPaths]atomic.Pointer[after]
+	after    [crypto.MaxPaths]atomic.Pointer[[]after]
 	flowsDue atomic.Uint32 // the paths whose flow has come to its mark (FlowDue), a bit each
 	young    int           // Young,
 	soon     int           // and less than which none is cut soon

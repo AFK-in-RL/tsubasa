@@ -11,8 +11,6 @@ import (
 	"sync/atomic"
 	"time"
 	"weak"
-
-	"github.com/AFK-in-RL/tsubasa/internal/cc"
 )
 
 // Stream is one reliable, ordered byte stream of a Conn, both ways. It
@@ -450,7 +448,7 @@ func (s *Stream) window() uint64 {
 	}
 	w := 4 * s.pace
 	w += w / (windowStep - 1)
-	return min(max(w, uint64(cc.FirstWindow*s.c.cfg.MaxPacket())), s.c.cfg.streamTop)
+	return min(max(w, uint64(s.c.floor.Load())), s.c.cfg.streamTop)
 }
 
 // readerPace counts what the reader took in the round trip just over, if
