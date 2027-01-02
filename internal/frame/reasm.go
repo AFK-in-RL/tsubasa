@@ -33,6 +33,9 @@ func (r *Reassembler) Push(f Frame) ([]byte, bool) {
 	if f.Type != TypeFrag {
 		return nil, false
 	}
+	if int(f.Off)+len(f.Data) > int(f.Total) {
+		return nil, false // out of bounds (cannot happen for our own splitter)
+	}
 	if f.Total == 0 {
 		// An empty datagram is complete by itself. Drop an older incomplete
 		// message with the same wrapped MsgID so it cannot remain resident until
@@ -50,10 +53,7 @@ func (r *Reassembler) Push(f Frame) ([]byte, bool) {
 			covered: make([]bool, f.Total),
 		}
 		r.msgs[f.MsgID] = p
-		r.evict()
-	}
-	if int(f.Off)+len(f.Data) > len(p.buf) {
-		return nil, false // out of bounds (cannot happen for our own splitter)
+		r.evict(f.MsgID)
 	}
 	start := int(f.Off)
 	for i := range f.Data {
@@ -70,12 +70,20 @@ func (r *Reassembler) Push(f Frame) ([]byte, bool) {
 	return nil, false
 }
 
-// evict drops arbitrary incomplete messages until under the cap.
-func (r *Reassembler) evict() {
+// evict drops arbitrary incomplete messages other than keep until under the cap.
+func (r *Reassembler) evict(keep uint16) {
 	for len(r.msgs) > r.cap {
+		deleted := false
 		for id := range r.msgs {
+			if id == keep {
+				continue
+			}
 			delete(r.msgs, id)
+			deleted = true
 			break
+		}
+		if !deleted {
+			return
 		}
 	}
 }
