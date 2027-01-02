@@ -128,6 +128,40 @@ func TestEmptyFragmentClearsReusedMsgID(t *testing.T) {
 	}
 }
 
+func TestReassemblerEvictKeepsIncomingPartial(t *testing.T) {
+	re := NewReassembler(1)
+	for i := 0; i < 64; i++ {
+		re.Push(Frame{Type: TypeFrag, MsgID: 1, Seq: uint32(i*2 + 1), Off: 0, Total: 4, Data: []byte("01")})
+		re.Push(Frame{Type: TypeFrag, MsgID: 2, Seq: uint32(i*2 + 2), Off: 0, Total: 4, Data: []byte("AB")})
+		got, done := re.Push(Frame{Type: TypeFrag, MsgID: 2, Seq: uint32(i*2 + 2), Off: 2, Total: 4, Data: []byte("CD")})
+		if !done || string(got) != "ABCD" {
+			t.Fatalf("iter %d: got=%q done=%v, want ABCD", i, got, done)
+		}
+		if len(re.msgs) > 1 {
+			t.Fatalf("iter %d: partials=%d, want <=1", i, len(re.msgs))
+		}
+	}
+}
+
+func TestReassemblerOutOfBoundsDoesNotClobberPartial(t *testing.T) {
+	re := NewReassembler(2)
+	re.Push(Frame{Type: TypeFrag, MsgID: 11, Seq: 1, Off: 0, Total: 4, Data: []byte("AB")})
+	bad := []Frame{
+		{Type: TypeFrag, MsgID: 11, Seq: 2, Off: 3, Total: 4, Data: []byte("CD")},
+		{Type: TypeFrag, MsgID: 11, Seq: 3, Off: 0, Total: 0, Data: []byte("X")},
+		{Type: TypeFrag, MsgID: 12, Seq: 1, Off: 4, Total: 4, Data: []byte("Z")},
+	}
+	for _, f := range bad {
+		if got, done := re.Push(f); done || got != nil || len(re.msgs) != 1 {
+			t.Fatalf("bad frame %+v: got=%q done=%v partials=%d", f, got, done, len(re.msgs))
+		}
+	}
+	got, done := re.Push(Frame{Type: TypeFrag, MsgID: 11, Seq: 1, Off: 2, Total: 4, Data: []byte("CD")})
+	if !done || string(got) != "ABCD" {
+		t.Fatalf("valid partial completion: got=%q done=%v, want ABCD", got, done)
+	}
+}
+
 func TestParseErrors(t *testing.T) {
 	if _, err := Parse(nil); err == nil {
 		t.Fatal("empty should error")
